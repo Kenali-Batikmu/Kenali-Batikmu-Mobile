@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:batikmu/core/database/database_helper.dart';
+import 'package:batikmu/core/utils/youtube_link.dart';
 import '../test_helper.dart';
 
 void main() {
@@ -159,16 +160,29 @@ void main() {
       }
     });
 
-    test('setiap modul memiliki tautan video youtube yang valid', () async {
+    test('hanya 9 modul terpilih yang memiliki tautan video google drive valid', () async {
+      const videoModuleIds = {1, 3, 4, 5, 8, 11, 12, 19, 20};
       final db = await DatabaseHelper.instance.database;
-      final rows = await db!.rawQuery(
-        "SELECT title, video_url FROM modules WHERE video_url IS NULL OR TRIM(video_url) = ''",
+      final withVideoRows = await db!.rawQuery(
+        "SELECT id, title, video_url FROM modules WHERE video_url IS NOT NULL AND TRIM(video_url) <> '' ORDER BY id",
       );
-      expect(rows, isEmpty, reason: 'masih ada modul tanpa video');
+      expect(
+        withVideoRows.map((r) => r['id'] as int).toSet(),
+        equals(videoModuleIds),
+        reason: 'daftar modul dengan video tidak sesuai 9 modul kurasi',
+      );
 
       final modules = await DatabaseHelper.instance.getAllModules();
       for (final module in modules) {
-        expect(module.content?.sejarahDanFilosofi.youtubeUrl, isNotEmpty);
+        final url = module.content?.sejarahDanFilosofi.youtubeUrl ?? '';
+        if (videoModuleIds.contains(module.id)) {
+          expect(url, contains('drive.google.com'), reason: '${module.title} wajib pakai Google Drive');
+          final extracted = YoutubeLink.extractVideoId(url);
+          expect(extracted, isNotNull, reason: 'ID Drive ${module.title} harus valid');
+          expect(YoutubeLink.isGoogleDriveId(extracted!), isTrue);
+        } else {
+          expect(url, isEmpty, reason: '${module.title} tidak boleh punya video');
+        }
       }
     });
   });
