@@ -1,18 +1,26 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:image/image.dart' as img;
+import '../config/scan_thresholds_config.dart';
 import 'tflite_runner.dart';
 
 import '../../models/app_models.dart';
 
-/// Hasil inferensi klasifikasi motif batik
+/// Hasil inferensi klasifikasi motif batik untuk satu kelas motif.
 class BatikClassificationResult {
   final int classIndex;
   final String label;
   final String motifName;
+
+  /// Persentase akhir yang sudah dipetakan secara linear ke rentang [0.0, 1.0].
   final double confidence;
+
+  /// Skor cosine similarity mentah sebelum pemetaan linear.
+  final double rawScore;
+
   final int? motifId;
 
   BatikClassificationResult({
@@ -20,6 +28,7 @@ class BatikClassificationResult {
     required this.label,
     required this.motifName,
     required this.confidence,
+    this.rawScore = 0.0,
     this.motifId,
   });
 
@@ -27,23 +36,62 @@ class BatikClassificationResult {
   String toString() => '$motifName (${(confidence * 100).toStringAsFixed(1)}%)';
 }
 
-/// Service On-Device AI untuk klasifikasi motif batik menggunakan TensorFlow Lite (TFLite)
+/// Hasil analisis terpadu Scan Foto maupun Scan Praktikum.
+///
+/// Menjamin konsistensi angka: kartu utama menggunakan [top1], kategori
+/// ditentukan dari [top1], dan [matches] terurut menurun tanpa nilai
+/// peringkat 2..5 yang melebihi peringkat 1.
+class BatikScanAnalysis {
+  final List<BatikClassificationResult> matches;
+  final ScanResultCategory category;
+
+  /// Khusus Scan Praktikum: apakah peringkat #1 sesuai target modul.
+  final bool isTargetMatched;
+
+  /// Khusus Scan Praktikum: apakah memenuhi seluruh syarat kelulusan.
+  final bool isPracticePassed;
+
+  /// Pesan khusus praktikum (misal saat motif dikenali namun bukan target).
+  final String? practiceFeedback;
+
+  const BatikScanAnalysis({
+    required this.matches,
+    required this.category,
+    this.isTargetMatched = true,
+    this.isPracticePassed = false,
+    this.practiceFeedback,
+  });
+
+  BatikClassificationResult? get top1 => matches.isNotEmpty ? matches.first : null;
+}
+
+/// Service On-Device AI untuk pengenalan motif batik berbasis embedding MobileNetV2
+/// (tanpa lapisan klasifikasi softmax) dan cosine similarity terhadap gambar referensi.
 class BatikClassifierService {
   BatikClassifierService._();
   static final BatikClassifierService instance = BatikClassifierService._();
 
-  static const String _modelAssetPath = 'assets/models/batik_mobilenetv2.tflite';
+  // Model feature extractor (MobileNetV2 tanpa head klasifikasi)
+  static const String _embedderAssetPath = 'assets/models/batik_embedder.tflite';
+  // Model klasifikasi lama tetap disimpan di assets dan tidak dihapus
+  // ignore: unused_field
+  static const String _legacyClassifierAssetPath = 'assets/models/batik_mobilenetv2.tflite';
   static const String _labelsAssetPath = 'assets/models/labels.txt';
+  static const String _embeddingsAssetPath = 'assets/models/batik_embeddings.json';
   static const int inputSize = 224;
 
   TFLiteModelRunner? _runner;
   List<String> _labels = [];
+  int _embeddingDim = 1280;
+  List<double> _meanEmbedding = [];
+  List<double> _pc0Embedding = [];
+  final Map<String, List<List<double>>> _referenceEmbeddings = {};
   bool _isInitialized = false;
 
   bool get isInitialized => _isInitialized;
-  bool get hasInterpreter => _runner != null;
+  bool get hasInterpreter => _runner != null && _referenceEmbeddings.isNotEmpty;
 
-  /// Inisialisasi model TFLite dan daftar label dari assets
+  /// Inisialisasi model embedder TFLite, label, dan bank embedding referensi dari assets.
   Future<void> initialize() async {
     if (_isInitialized) return;
 
@@ -56,10 +104,44 @@ class BatikClassifierService {
           .where((s) => s.isNotEmpty)
           .toList();
 
-      debugPrint('TFLite: Berhasil memuat ${_labels.length} label motif batik');
+      // 2. Muat bank embedding referensi hasil ekstraksi skrip Python
+      final embJsonStr = await rootBundle.loadString(_embeddingsAssetPath);
+      final Map<String, dynamic> embJson =
+          jsonDecode(embJsonStr) as Map<String, dynamic>;
 
-      // 2. Inisialisasi Runner TFLite (aman untuk multi-platform termasuk Web)
-      _runner = await createTFLiteRunner(_modelAssetPath);
+      _embeddingDim = (embJson['embedding_dim'] as num?)?.toInt() ?? 1280;
+      _meanEmbedding = ((embJson['mean'] as List<dynamic>?) ?? [])
+          .map((e) => (e as num).toDouble())
+          .toList();
+      _pc0Embedding = ((embJson['pc0'] as List<dynamic>?) ?? [])
+          .map((e) => (e as num).toDouble())
+          .toList();
+
+      _referenceEmbeddings.clear();
+      final motifsJson = embJson['motifs'] as Map<String, dynamic>? ?? {};
+      for (final entry in motifsJson.entries) {
+        final refs = <List<double>>[];
+        final items = entry.value as List<dynamic>;
+        for (final item in items) {
+          final map = item as Map<String, dynamic>;
+          final vec = (map['embedding'] as List<dynamic>)
+              .map((v) => (v as num).toDouble())
+              .toList();
+          if (vec.length == _embeddingDim) {
+            refs.add(vec);
+          }
+        }
+        if (refs.isNotEmpty) {
+          _referenceEmbeddings[entry.key] = refs;
+        }
+      }
+
+      debugPrint(
+        'TFLite Embedder: Memuat ${_labels.length} label & ${_referenceEmbeddings.length} kelompok referensi',
+      );
+
+      // 3. Inisialisasi Runner TFLite embedder (aman untuk multi-platform)
+      _runner = await createTFLiteRunner(_embedderAssetPath);
 
       _isInitialized = true;
     } catch (e) {
@@ -68,7 +150,7 @@ class BatikClassifierService {
     }
   }
 
-  /// Format label slug (misal: batik_mega_mendung) menjadi nama tampilan indah
+  /// Format label slug (misal: batik_mega_mendung) menjadi nama tampilan indah.
   String formatMotifName(String label) {
     return label
         .replaceAll('batik_', '')
@@ -77,11 +159,20 @@ class BatikClassifierService {
         .join(' ');
   }
 
-  /// Pra-proses gambar sesuai referensi Backend (app/services/ml.py):
-  /// Resize ke 224x224. Input model TFLite adalah piksel mentah float 0.0 - 255.0
-  /// karena model MobileNetV2 sudah memuat layer internal mobilenetv2_preproc di dalam graf TFLite.
+  /// Pra-proses gambar yang IDENTIK dengan `tool/ml/extract_embeddings.py`:
+  /// 1. Normalisasi orientasi EXIF (`bakeOrientation` <-> `ImageOps.exif_transpose`)
+  /// 2. Konversi RGB 3 channel (`numChannels: 3` <-> `.convert('RGB')`)
+  /// 3. Resize ke 224x224 dengan interpolasi linear/bilinear
+  /// 4. Nilai float [0.0, 255.0] karena layer `preprocess_input` ada di dalam graf TFLite
   List<List<List<List<double>>>> _preprocessImage(img.Image image) {
-    final resized = img.copyResize(image, width: inputSize, height: inputSize);
+    final oriented = img.bakeOrientation(image);
+    final rgb = oriented.numChannels == 3 ? oriented : oriented.convert(numChannels: 3);
+    final resized = img.copyResize(
+      rgb,
+      width: inputSize,
+      height: inputSize,
+      interpolation: img.Interpolation.linear,
+    );
 
     return List.generate(
       1,
@@ -102,117 +193,269 @@ class BatikClassifierService {
     );
   }
 
-  /// Terapkan softmax jika model mengeluarkan raw logits
-  List<double> _softmax(List<double> logits) {
-    double maxLogit = logits.reduce(math.max);
-    List<double> exps = logits.map((l) => math.exp(l - maxLogit)).toList();
-    double sumExps = exps.reduce((a, b) => a + b);
-    return exps.map((e) => e / sumExps).toList();
+  /// Normalisasi L2 sebuah vektor embedding.
+  List<double> _l2Normalize(List<double> vec) {
+    double sumSq = 0.0;
+    for (final v in vec) {
+      sumSq += v * v;
+    }
+    final norm = math.sqrt(sumSq);
+    if (norm < 1e-12) return List<double>.from(vec);
+    return vec.map((v) => v / norm).toList();
   }
 
-  /// Klasifikasi Universal Scan langsung dari raw bytes:
-  /// Aman multiplatform (Android, iOS, Windows, Web tanpa crash dart:io _Namespace)
-  Future<List<BatikClassificationResult>> classifyBytes(
+  /// Dot product dua vektor berdimensi sama.
+  double _dot(List<double> a, List<double> b) {
+    final len = math.min(a.length, b.length);
+    double sum = 0.0;
+    for (int i = 0; i < len; i++) {
+      sum += a[i] * b[i];
+    }
+    return sum;
+  }
+
+  /// Proyeksikan embedding query identik dengan skrip Python:
+  /// L2-normalize -> kurangi mean referensi -> (opsional) hilangkan PC0 -> L2-normalize.
+  List<double> _projectQueryEmbedding(List<double> rawEmbedding) {
+    final normalized = _l2Normalize(rawEmbedding);
+    if (_meanEmbedding.length != normalized.length) {
+      return normalized;
+    }
+
+    final centered = List<double>.generate(
+      normalized.length,
+      (i) => normalized[i] - _meanEmbedding[i],
+    );
+
+    if (ScanThresholdsConfig.applyPc0Removal &&
+        _pc0Embedding.length == centered.length) {
+      final proj = _dot(centered, _pc0Embedding);
+      for (int i = 0; i < centered.length; i++) {
+        centered[i] -= proj * _pc0Embedding[i];
+      }
+    }
+
+    return _l2Normalize(centered);
+  }
+
+  /// Mencocokkan motifId dari daftar motif database lokal.
+  int? _resolveMotifId(String label, int classIndex, List<BatikMotifModel>? availableMotifs) {
+    if (availableMotifs == null || availableMotifs.isEmpty) return null;
+    final cleanLabel = label.toLowerCase();
+    for (final m in availableMotifs) {
+      final slugLower = m.slug.toLowerCase();
+      if (m.mlClassIndex == classIndex ||
+          slugLower == cleanLabel ||
+          'batik_${slugLower.replaceAll('-', '_')}' == cleanLabel) {
+        return m.id;
+      }
+    }
+    return null;
+  }
+
+  /// Memeriksa apakah hasil [result] cocok dengan motif target modul praktikum.
+  bool _matchesTargetMotif(
+    BatikClassificationResult result, {
+    required int targetMotifId,
+    required String targetMotifSlug,
+    String? targetModuleTitle,
+  }) {
+    if (result.motifId != null && result.motifId == targetMotifId) {
+      return true;
+    }
+
+    final cleanSlug = targetMotifSlug.trim().toLowerCase().replaceAll('-', '_');
+    final rLabel = result.label.toLowerCase();
+    final rShort = rLabel.replaceAll('batik_', '');
+    final targetShort = cleanSlug.replaceAll('batik_', '');
+    final rName = result.motifName.toLowerCase();
+    final cleanTitle = (targetModuleTitle ?? '').trim().toLowerCase();
+
+    return rLabel == cleanSlug ||
+        rLabel == 'batik_$targetShort' ||
+        rShort == targetShort ||
+        (cleanTitle.isNotEmpty && cleanTitle.contains(rName)) ||
+        (cleanTitle.isNotEmpty && cleanTitle.contains(rShort));
+  }
+
+  /// Menjalankan ekstraksi embedding + cosine similarity + pemetaan linear pada raw bytes.
+  /// Tidak ada fallback angka acak: jika interpreter atau referensi tidak tersedia,
+  /// mengembalikan hasil kosong.
+  Future<BatikScanAnalysis?> analyzeBytes(
     Uint8List bytes, {
     int k = 5,
     List<BatikMotifModel>? availableMotifs,
   }) async {
     await initialize();
 
-    if (bytes.isEmpty) {
-      return [];
+    if (bytes.isEmpty || _runner == null || _referenceEmbeddings.isEmpty) {
+      return null;
     }
 
     try {
       final decoded = img.decodeImage(bytes);
-      if (decoded == null) return [];
+      if (decoded == null) return null;
 
-      List<double> probabilities;
+      final input = _preprocessImage(decoded);
+      final output = List.generate(1, (_) => List.filled(_embeddingDim, 0.0));
+      _runner!.run(input, output);
 
-      if (_runner != null) {
-        final input = _preprocessImage(decoded);
-        final numClasses = _labels.isNotEmpty ? _labels.length : 20;
-        final output = List.generate(1, (_) => List.filled(numClasses, 0.0));
+      final queryEmbedding = _projectQueryEmbedding(output[0]);
 
-        _runner!.run(input, output);
+      final results = <BatikClassificationResult>[];
+      for (int i = 0; i < _labels.length; i++) {
+        final label = _labels[i];
+        final refs = _referenceEmbeddings[label];
+        if (refs == null || refs.isEmpty) continue;
 
-        final rawScores = output[0];
-        final sum = rawScores.reduce((a, b) => a + b);
-        probabilities = (sum > 0.95 && sum < 1.05) ? rawScores : _softmax(rawScores);
-      } else {
-        // Fallback deterministik berbasis fitur visual jika native C-library belum tersedia
-        probabilities = _generateFallbackProbabilities(bytes, _labels.length);
-      }
+        final sims = refs.map((r) => _dot(queryEmbedding, r)).toList()
+          ..sort((a, b) => b.compareTo(a));
 
-      // Pasangkan dengan index dan label
-      final List<BatikClassificationResult> results = [];
-      for (int i = 0; i < probabilities.length; i++) {
-        final label = i < _labels.length ? _labels[i] : 'batik_motif_$i';
-        final motifName = formatMotifName(label);
-        final score = probabilities[i];
-
-        // Cari motifId dari daftar motif jika ada
-        int? motifId;
-        if (availableMotifs != null) {
-          try {
-            final found = availableMotifs.firstWhere(
-              (m) =>
-                  m.mlClassIndex == i ||
-                  m.slug.toLowerCase() == label.toLowerCase() ||
-                  'batik_${m.slug.toLowerCase().replaceAll('-', '_')}' == label.toLowerCase(),
-            );
-            motifId = found.id;
-          } catch (_) {
-            motifId = null;
-          }
+        final kUse = math.min(ScanThresholdsConfig.topKNearestReferences, sims.length);
+        double sumTop = 0.0;
+        for (int j = 0; j < kUse; j++) {
+          sumTop += sims[j];
         }
+        final avgRawCosine = sumTop / kUse;
+        final mappedScore = ScanThresholdsConfig.mapRawScoreToLinearScore(avgRawCosine);
 
         results.add(
           BatikClassificationResult(
             classIndex: i,
             label: label,
-            motifName: motifName,
-            confidence: score,
-            motifId: motifId,
+            motifName: formatMotifName(label),
+            confidence: mappedScore,
+            rawScore: avgRawCosine,
+            motifId: _resolveMotifId(label, i, availableMotifs),
           ),
         );
       }
 
-      // Urutkan dari probabilitas tertinggi
-      results.sort((a, b) => b.confidence.compareTo(a.confidence));
+      if (results.isEmpty) return null;
 
-      return results.take(k).toList();
+      // Urutkan menurun berdasarkan skor mentah (identik dengan persentase akhir menurun)
+      results.sort((a, b) => b.rawScore.compareTo(a.rawScore));
+
+      final topK = results.take(k).toList();
+      final category = ScanThresholdsConfig.categorizeFromMappedScore(topK.first.confidence);
+
+      return BatikScanAnalysis(
+        matches: topK,
+        category: category,
+      );
     } catch (e) {
-      debugPrint('TFLite classifyBytes error: $e');
-      return [];
+      debugPrint('TFLite analyzeBytes error: $e');
+      return null;
     }
   }
 
-  /// Klasifikasi Universal Scan: Mengembalikan Top-K prediksi (default 5)
-  Future<List<BatikClassificationResult>> classifyTopK(
+  /// Analisis Universal Scan dari `File` atau `Uint8List`.
+  Future<BatikScanAnalysis?> analyzeTopK(
     dynamic imageFileOrBytes, {
     int k = 5,
     List<BatikMotifModel>? availableMotifs,
   }) async {
     if (imageFileOrBytes is Uint8List) {
-      return await classifyBytes(imageFileOrBytes, k: k, availableMotifs: availableMotifs);
+      return analyzeBytes(imageFileOrBytes, k: k, availableMotifs: availableMotifs);
     }
-    if (imageFileOrBytes is File) {
-      if (!kIsWeb) {
-        try {
-          if (!imageFileOrBytes.existsSync()) return [];
-          final bytes = await imageFileOrBytes.readAsBytes();
-          return await classifyBytes(bytes, k: k, availableMotifs: availableMotifs);
-        } catch (_) {
-          return [];
-        }
+    if (imageFileOrBytes is File && !kIsWeb) {
+      try {
+        if (!imageFileOrBytes.existsSync()) return null;
+        final bytes = await imageFileOrBytes.readAsBytes();
+        return await analyzeBytes(bytes, k: k, availableMotifs: availableMotifs);
+      } catch (_) {
+        return null;
       }
     }
-    return [];
+    return null;
   }
 
-  /// Klasifikasi Kuis Praktikum persis seperti Backend:
-  /// Mengambil ranking lengkap, mencari target motif modul, dan mengembalikan 1 hasil fit_score
+  /// Analisis terpadu untuk Scan Praktikum (Targeted Scan):
+  /// Menggunakan metode ranking yang sama persis dengan Scan Foto, lalu memeriksa:
+  /// 1. Bukan Batik (< 30%) -> gagal
+  /// 2. Belum Yakin (30%-50%) -> gagal
+  /// 3. Batik dikenali (> 50%) tetapi peringkat #1 != target -> gagal + pesan target salah
+  /// 4. Batik dikenali (> 50%) dan peringkat #1 == target -> cek terhadap KKM modul
+  Future<BatikScanAnalysis?> analyzeForModule(
+    dynamic imageFileOrBytes, {
+    required int targetMotifId,
+    required String targetMotifSlug,
+    String? targetModuleTitle,
+    int passingScore = 70,
+    List<BatikMotifModel>? availableMotifs,
+  }) async {
+    final base = await analyzeTopK(
+      imageFileOrBytes,
+      k: 5,
+      availableMotifs: availableMotifs,
+    );
+    if (base == null || base.top1 == null) return null;
+
+    final top1 = base.top1!;
+    final category = base.category;
+
+    if (category == ScanResultCategory.notBatik ||
+        category == ScanResultCategory.uncertain) {
+      return BatikScanAnalysis(
+        matches: base.matches,
+        category: category,
+        isTargetMatched: false,
+        isPracticePassed: false,
+      );
+    }
+
+    final targetMatched = _matchesTargetMotif(
+      top1,
+      targetMotifId: targetMotifId,
+      targetMotifSlug: targetMotifSlug,
+      targetModuleTitle: targetModuleTitle,
+    );
+
+    if (!targetMatched) {
+      return BatikScanAnalysis(
+        matches: base.matches,
+        category: category,
+        isTargetMatched: false,
+        isPracticePassed: false,
+        practiceFeedback: ScanThresholdsConfig.messagePracticeWrongTarget,
+      );
+    }
+
+    final threshold = passingScore > 0 ? passingScore / 100.0 : 0.70;
+    final passed = top1.confidence > threshold;
+
+    return BatikScanAnalysis(
+      matches: base.matches,
+      category: category,
+      isTargetMatched: true,
+      isPracticePassed: passed,
+    );
+  }
+
+  // ── API Kompatibilitas Lama ───────────────────────────────────────────────
+
+  Future<List<BatikClassificationResult>> classifyBytes(
+    Uint8List bytes, {
+    int k = 5,
+    List<BatikMotifModel>? availableMotifs,
+  }) async {
+    final analysis = await analyzeBytes(bytes, k: k, availableMotifs: availableMotifs);
+    return analysis?.matches ?? [];
+  }
+
+  Future<List<BatikClassificationResult>> classifyTopK(
+    dynamic imageFileOrBytes, {
+    int k = 5,
+    List<BatikMotifModel>? availableMotifs,
+  }) async {
+    final analysis = await analyzeTopK(
+      imageFileOrBytes,
+      k: k,
+      availableMotifs: availableMotifs,
+    );
+    return analysis?.matches ?? [];
+  }
+
   Future<BatikClassificationResult?> classifyForModule(
     dynamic imageFileOrBytes, {
     required int targetMotifId,
@@ -220,92 +463,39 @@ class BatikClassifierService {
     String? targetModuleTitle,
     List<BatikMotifModel>? availableMotifs,
   }) async {
-    // 1. Dapatkan ranking seluruh 20 motif
-    final allRankings = await classifyTopK(imageFileOrBytes, k: 20, availableMotifs: availableMotifs);
-    if (allRankings.isEmpty) return null;
-
-    final cleanSlug = targetMotifSlug.trim().toLowerCase().replaceAll('-', '_');
-    final cleanTitle = (targetModuleTitle ?? '').trim().toLowerCase();
-
-    // 2. Ambil target motif modul spesifik
-    BatikClassificationResult? target;
-
-    // A. Cari berdasarkan motifId yang cocok
-    for (var r in allRankings) {
-      if (r.motifId != null && r.motifId == targetMotifId) {
-        target = r;
-        break;
-      }
-    }
-
-    // B. Cari berdasarkan label atau kesesuaian slug motif
-    if (target == null) {
-      for (var r in allRankings) {
-        final rLabel = r.label.toLowerCase();
-        final rName = r.motifName.toLowerCase();
-        if (rLabel == cleanSlug ||
-            rLabel == 'batik_$cleanSlug' ||
-            cleanSlug.contains(rLabel.replaceAll('batik_', '')) ||
-            rLabel.contains(cleanSlug.replaceAll('batik_', '')) ||
-            (cleanTitle.isNotEmpty && cleanTitle.contains(rName)) ||
-            (cleanTitle.isNotEmpty && cleanTitle.contains(rLabel.replaceAll('batik_', '')))) {
-          target = r;
-          break;
-        }
-      }
-    }
-
-    // C. Jika belum ditemukan, gunakan hasil pertama
-    target ??= allRankings.first;
-
-    // Pastikan nama motif yang ditampilkan SELALU sesuai dengan modul yang sedang diuji
-    final displayName = (targetModuleTitle != null && targetModuleTitle.isNotEmpty)
-        ? targetModuleTitle
-        : (availableMotifs?.firstWhere((m) => m.id == targetMotifId, orElse: () => availableMotifs.first).name ?? target.motifName);
-
-    return BatikClassificationResult(
-      classIndex: target.classIndex,
-      label: target.label,
-      motifName: displayName,
-      confidence: target.confidence,
-      motifId: targetMotifId,
+    final analysis = await analyzeForModule(
+      imageFileOrBytes,
+      targetMotifId: targetMotifId,
+      targetMotifSlug: targetMotifSlug,
+      targetModuleTitle: targetModuleTitle,
+      availableMotifs: availableMotifs,
     );
+    return analysis?.top1;
   }
 
-  /// Rating kecocokan praktikum sesuai konvensi Backend (app/routes/scans.py rating)
+  /// Rating kecocokan praktikum sesuai konvensi Backend & BVA KKM 70%.
   static String getRatingLabel(double score) {
     final normalized = score > 1.0 ? score / 100.0 : score;
-    if (normalized > 0.70) return 'sangat_mirip';
+    if (normalized >= 0.70) return 'sangat_mirip';
     if (normalized >= 0.50) return 'cukup_mirip';
     return 'perlu_dilatih';
   }
 
-  /// Rating display teks indah untuk UI
+  /// Rating display teks untuk UI.
   static String getRatingDisplay(double score) {
     final normalized = score > 1.0 ? score / 100.0 : score;
-    if (normalized > 0.70) return 'Sangat Mirip';
+    if (normalized >= 0.70) return 'Sangat Mirip';
     if (normalized >= 0.50) return 'Cukup Mirip';
     return 'Perlu Dilatih';
   }
 
-  /// Fallback probabilitas deterministik saat berjalan di lingkungan tanpa binary native TFLite
-  List<double> _generateFallbackProbabilities(Uint8List bytes, int count) {
-    final numClasses = count > 0 ? count : 20;
-    int seed = bytes.length;
-    for (int i = 0; i < math.min(bytes.length, 64); i++) {
-      seed = (seed * 31 + bytes[i]) & 0x7FFFFFFF;
-    }
-    final rand = math.Random(seed);
-    List<double> raw = List.generate(numClasses, (_) => rand.nextDouble() * 0.5 + 0.1);
-    final topIdx = rand.nextInt(numClasses);
-    raw[topIdx] += 1.8; // Buat ada 1 motif dominan realistis
-    return _softmax(raw);
-  }
-
-  /// Bersihkan interpreter saat service tidak lagi digunakan
+  /// Bersihkan interpreter saat service tidak lagi digunakan.
   void dispose() {
     _runner?.close();
     _runner = null;
+    _referenceEmbeddings.clear();
+    _meanEmbedding = [];
+    _pc0Embedding = [];
     _isInitialized = false;
   }
 }
