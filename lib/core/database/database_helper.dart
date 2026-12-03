@@ -453,6 +453,51 @@ class DatabaseHelper {
     } catch (e) {
       debugPrint('DatabaseHelper _ensureSeedData clear video patch: $e');
     }
+
+    // Urutan modul: 1-9 adalah 9 modul bervideo, 10-20 adalah 11 modul tanpa video.
+    const moduleOrderNumbers = {
+      1: 1,
+      3: 2,
+      4: 3,
+      5: 4,
+      8: 5,
+      11: 6,
+      12: 7,
+      19: 8,
+      20: 9,
+      2: 10,
+      6: 11,
+      7: 12,
+      9: 13,
+      10: 14,
+      13: 15,
+      14: 16,
+      15: 17,
+      16: 18,
+      17: 19,
+      18: 20,
+    };
+    try {
+      final currentRows = await db.rawQuery('SELECT id, order_no FROM modules');
+      final needsReorder = currentRows.any((r) {
+        final id = r['id'] as int?;
+        final expected = moduleOrderNumbers[id];
+        return expected != null && r['order_no'] != expected;
+      });
+      if (needsReorder) {
+        await db.transaction((txn) async {
+          await txn.rawUpdate('UPDATE modules SET order_no = id + 1000');
+          for (final entry in moduleOrderNumbers.entries) {
+            await txn.rawUpdate(
+              'UPDATE modules SET order_no = ? WHERE id = ?',
+              [entry.value, entry.key],
+            );
+          }
+        });
+      }
+    } catch (e) {
+      debugPrint('DatabaseHelper _ensureSeedData order_no patch: $e');
+    }
   }
 
 
