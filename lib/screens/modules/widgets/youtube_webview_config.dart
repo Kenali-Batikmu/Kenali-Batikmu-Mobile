@@ -4,6 +4,8 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:webview_flutter/webview_flutter.dart';
 import 'package:webview_flutter_android/webview_flutter_android.dart';
 
+import '../../../core/utils/youtube_link.dart';
+
 /// Konfigurasi pemutaran YouTube di dalam WebView aplikasi.
 ///
 /// **Penyebab galat yang sudah diuji langsung ke endpoint YouTube:**
@@ -37,9 +39,10 @@ class YoutubeWebViewConfig {
   static Uri mobileWatchUri(String videoId) =>
       Uri.parse('https://m.youtube.com/watch?v=$videoId');
 
-  static String buildPlayerHtml(String videoId) {
+  static String buildPlayerHtml(String videoId, {bool autoplay = false}) {
+    final autoplayParam = autoplay ? '&autoplay=1' : '';
     final embedUrl = 'https://www.youtube.com/embed/$videoId'
-        '?playsinline=1&rel=0&modestbranding=1&fs=1&origin=$origin';
+        '?playsinline=1&rel=0&modestbranding=1&fs=1$autoplayParam&origin=$origin';
     return '''
 <!DOCTYPE html>
 <html lang="id">
@@ -114,11 +117,24 @@ class YoutubeWebViewConfig {
     }
   }
 
+  /// Memuat pemutar pratinjau Google Drive untuk [fileId] langsung di dalam aplikasi.
+  static Future<void> loadGoogleDrive(
+    WebViewController controller,
+    String fileId,
+  ) async {
+    await prepare(controller);
+    await controller.loadRequest(YoutubeLink.drivePreviewUri(fileId));
+  }
+
   /// Memuat pemutar YouTube untuk [videoId] langsung di dalam aplikasi.
-  static Future<void> load(WebViewController controller, String videoId) async {
+  static Future<void> load(
+    WebViewController controller,
+    String videoId, {
+    bool autoplay = false,
+  }) async {
     await prepare(controller);
     await controller.loadHtmlString(
-      buildPlayerHtml(videoId),
+      buildPlayerHtml(videoId, autoplay: autoplay),
       baseUrl: origin,
     );
   }

@@ -341,6 +341,25 @@ class DatabaseHelper {
       await db.execute('CREATE UNIQUE INDEX IF NOT EXISTS idx_scans_user_module_kuismu ON scans(user_id, module_id) WHERE scan_type = \'kuismu\'');
     } catch (_) {}
 
+    // Migrasi path aset gambar lokal lama (.jpg/.jpeg/.png -> .webp) pada database perangkat lama
+    const assetImageColumns = {
+      'batik_motifs': 'thumbnail_url',
+      'modules': 'cover_image',
+      'module_contents': 'image_url',
+      'module_gallery_images': 'image_url',
+    };
+    for (final entry in assetImageColumns.entries) {
+      for (final ext in ['.jpg', '.jpeg', '.png']) {
+        try {
+          await db.rawUpdate(
+            "UPDATE ${entry.key} SET ${entry.value} = "
+            "SUBSTR(${entry.value}, 1, LENGTH(${entry.value}) - ${ext.length}) || '.webp' "
+            "WHERE ${entry.value} LIKE 'assets/images/%$ext'",
+          );
+        } catch (_) {}
+      }
+    }
+
     // Migrasi kredensial akun bawaan (hanya bila hash masih bawaan/ belum diubah
     // pengguna). Kata sandi pengguna yang sudah diganti tidak akan disentuh.
     const shippedDemoHashes = {
@@ -370,26 +389,26 @@ class DatabaseHelper {
     // Patch cover_image untuk semua 20 modul batik dari assets lokal
     // Setiap kali app dibuka, pastikan path cover_image sudah benar (UPSERT aman)
     const moduleCoverImages = {
-      1:  'assets/images/batik/betawi_cover.jpg',
-      2:  'assets/images/batik/bokor_kencono_cover.jpg',
-      3:  'assets/images/batik/buketan_cover.jpg',
-      4:  'assets/images/batik/dayak_cover.jpg',
-      5:  'assets/images/batik/jlamprang_cover.jpg',
-      6:  'assets/images/batik/kawung_cover.jpg',
-      7:  'assets/images/batik/liong_cover.jpg',
-      8:  'assets/images/batik/mega_mendung_cover.jpg',
-      9:  'assets/images/batik/parang_cover.jpg',
-      10: 'assets/images/batik/sekarjagad_cover.jpg',
-      11: 'assets/images/batik/sidoluhur_cover.jpg',
-      12: 'assets/images/batik/sidomukti_cover.jpg',
-      13: 'assets/images/batik/sidomulyo_cover.jpg',
-      14: 'assets/images/batik/singa_barong_cover.jpg',
-      15: 'assets/images/batik/srikaton_cover.jpg',
-      16: 'assets/images/batik/tribusono_cover.jpg',
-      17: 'assets/images/batik/tujuh_rupa_cover.jpg',
-      18: 'assets/images/batik/tuntrum_cover.jpg',
-      19: 'assets/images/batik/wahyu_tumurun_cover.jpg',
-      20: 'assets/images/batik/wirasat_cover.jpg',
+      1:  'assets/images/batik/betawi_cover.webp',
+      2:  'assets/images/batik/bokor_kencono_cover.webp',
+      3:  'assets/images/batik/buketan_cover.webp',
+      4:  'assets/images/batik/dayak_cover.webp',
+      5:  'assets/images/batik/jlamprang_cover.webp',
+      6:  'assets/images/batik/kawung_cover.webp',
+      7:  'assets/images/batik/liong_cover.webp',
+      8:  'assets/images/batik/mega_mendung_cover.webp',
+      9:  'assets/images/batik/parang_cover.webp',
+      10: 'assets/images/batik/sekarjagad_cover.webp',
+      11: 'assets/images/batik/sidoluhur_cover.webp',
+      12: 'assets/images/batik/sidomukti_cover.webp',
+      13: 'assets/images/batik/sidomulyo_cover.webp',
+      14: 'assets/images/batik/singa_barong_cover.webp',
+      15: 'assets/images/batik/srikaton_cover.webp',
+      16: 'assets/images/batik/tribusono_cover.webp',
+      17: 'assets/images/batik/tujuh_rupa_cover.webp',
+      18: 'assets/images/batik/tuntrum_cover.webp',
+      19: 'assets/images/batik/wahyu_tumurun_cover.webp',
+      20: 'assets/images/batik/wirasat_cover.webp',
     };
     for (final entry in moduleCoverImages.entries) {
       try {
@@ -403,39 +422,36 @@ class DatabaseHelper {
       }
     }
 
-    // Pastikan tautan video edukasi tiap modul tidak pernah kosong akibat
-    // sinkronisasi cloud (nilai NULL dari server tidak boleh menghapus data kurasi lokal)
+    // Pastikan tautan video edukasi Google Drive hanya terisi untuk 9 modul
+    // kurasi (Betawi, Buketan, Dayak, Jlamprang, Mega Mendung, Sido Luhur,
+    // Sido Mukti, Wahyu Tumurun, Wirasat) dan kosong pada 11 modul lainnya.
     const moduleVideoUrls = {
-      1: 'https://www.youtube.com/watch?v=rfa_O5Bv1iw',
-      2: 'https://www.youtube.com/watch?v=jtdrACMdNjg',
-      3: 'https://www.youtube.com/watch?v=Q_j5qLDAGPo',
-      4: 'https://www.youtube.com/watch?v=7QTSrCcc3iU',
-      5: 'https://www.youtube.com/watch?v=0Isdn3f5SXE',
-      6: 'https://www.youtube.com/watch?v=wMo4s5Ja4e4',
-      7: 'https://www.youtube.com/watch?v=RtRIOeKEWi0',
-      8: 'https://www.youtube.com/watch?v=aetXWgzqI88',
-      9: 'https://www.youtube.com/watch?v=iyh4W5en-hk',
-      10: 'https://www.youtube.com/watch?v=EBfSz2tlmqQ',
-      11: 'https://www.youtube.com/watch?v=fCXqQKYqsX4',
-      12: 'https://www.youtube.com/watch?v=8sBgN7Mvz_A',
-      13: 'https://www.youtube.com/watch?v=dqzFIu002NM',
-      14: 'https://www.youtube.com/watch?v=GN1C21aeYHo',
-      15: 'https://www.youtube.com/watch?v=5WA38GD0HUg',
-      16: 'https://www.youtube.com/watch?v=o8bI9dauR0Q',
-      17: 'https://www.youtube.com/watch?v=_aVvMX2dXCE',
-      18: 'https://www.youtube.com/watch?v=zoC_dYfpdiA',
-      19: 'https://www.youtube.com/watch?v=Cq6NxsuzXfc',
-      20: 'https://www.youtube.com/watch?v=ek-N7hAX1R8',
+      1: 'https://drive.google.com/file/d/1wCprvyE7H7dvK3kbeeKWOCSIwGev5eHa/view?usp=drive_link',
+      3: 'https://drive.google.com/file/d/1TxOdFCpY3PXECAxO_zNBXL_t4sFeJKlJ/view?usp=sharing',
+      4: 'https://drive.google.com/file/d/1UTzKK1pr1JQd6ugdDPnjM-uPvCC_qDla/view?usp=drive_link',
+      5: 'https://drive.google.com/file/d/13-bbKljs9g_sv8Qe0q0LFGKNOSY529t1/view?usp=drive_link',
+      8: 'https://drive.google.com/file/d/1dZJLSXVDyAekLf1W7Wx_1fEahvNZA_eN/view?usp=drive_link',
+      11: 'https://drive.google.com/file/d/1qwgEab6uXGxloKLKRxBaFdTyQnhxfwg3/view?usp=drive_link',
+      12: 'https://drive.google.com/file/d/17ftU2UNQIqhGmzc3WVaxMzmF5kCOhQ8b/view?usp=drive_link',
+      19: 'https://drive.google.com/file/d/1D1sSJXc_u6yPgVOPbALFuhzHPLQFa0_O/view?usp=drive_link',
+      20: 'https://drive.google.com/file/d/1BPCNY60B90BhFRFDInqaXoN0Krz9xc6E/view?usp=sharing',
     };
     for (final entry in moduleVideoUrls.entries) {
       try {
         await db.rawUpdate(
-          'UPDATE modules SET video_url = ? WHERE id = ? AND (video_url IS NULL OR TRIM(video_url) = ?)',
-          [entry.value, entry.key, ''],
+          "UPDATE modules SET video_url = ? WHERE id = ? AND COALESCE(video_url, '') <> ?",
+          [entry.value, entry.key, entry.value],
         );
       } catch (e) {
         debugPrint('DatabaseHelper _ensureSeedData video patch: $e');
       }
+    }
+    try {
+      await db.rawUpdate(
+        "UPDATE modules SET video_url = '' WHERE id NOT IN (1, 3, 4, 5, 8, 11, 12, 19, 20) AND (video_url IS NOT NULL AND TRIM(video_url) <> '')",
+      );
+    } catch (e) {
+      debugPrint('DatabaseHelper _ensureSeedData clear video patch: $e');
     }
   }
 
