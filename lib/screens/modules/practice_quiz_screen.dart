@@ -7,10 +7,12 @@ import 'package:image_picker/image_picker.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:provider/provider.dart';
 
+import '../../core/config/scan_thresholds_config.dart';
 import '../../core/theme/app_theme.dart';
 import '../../models/app_models.dart';
 import '../../providers/app_provider.dart';
 import '../../core/services/classifier_service.dart';
+import '../../widgets/scan_result_sheet.dart';
 
 class PracticeQuizScreen extends StatefulWidget {
   final ModuleModel module;
@@ -52,12 +54,15 @@ class _PracticeQuizScreenState extends State<PracticeQuizScreen>
   bool _isSubmittingAssessment = false;
   String? _camErr;
 
-  // Hasil evaluasi inferensi TFLite On-Device (1 Hasil Tunggal)
+  // Hasil evaluasi inferensi TFLite On-Device
   double _evaluatedScore = 0.0;
   bool _evaluatedPassed = false;
   String _evaluatedMotifName = '';
+  ScanResultCategory _evaluatedCategory = ScanResultCategory.batikInDataset;
+  List<MotifSimilarityMatch> _evaluatedMatches = [];
+  bool _evaluatedTargetMatched = true;
+  String? _evaluatedFeedback;
   String? _historyImagePath;
-  String? _historyTime;
 
   @override
   void initState() {
@@ -73,7 +78,6 @@ class _PracticeQuizScreenState extends State<PracticeQuizScreen>
         _evaluatedMotifName =
             hist.motifName ?? widget.module.title.replaceAll('\n', ' ');
         _historyImagePath = hist.imagePath;
-        _historyTime = hist.createdAt;
       } else {
         final double score = widget.module.practiceScore != null
             ? (widget.module.practiceScore! > 1.0
@@ -84,6 +88,24 @@ class _PracticeQuizScreenState extends State<PracticeQuizScreen>
         _evaluatedPassed = score > 0.70;
         _evaluatedMotifName = widget.module.title.replaceAll('\n', ' ');
       }
+      _evaluatedCategory =
+          ScanThresholdsConfig.categorizeFromMappedScore(_evaluatedScore);
+      _evaluatedTargetMatched = _evaluatedPassed ||
+          (_evaluatedCategory == ScanResultCategory.batikInDataset &&
+              _evaluatedScore > 0.50);
+      _evaluatedMatches = [
+        MotifSimilarityMatch(
+          motif: BatikMotifModel(
+            id: widget.module.motifId,
+            name: _evaluatedMotifName,
+            slug: _evaluatedMotifName.toLowerCase().replaceAll(' ', '_'),
+            originRegion: 'Nusantara',
+            shortDescription: widget.module.description,
+            mlClassIndex: 0,
+          ),
+          score: _evaluatedScore,
+        ),
+      ];
 
       // Jika riwayat path foto kosong, cek apakah file lokal tersimpan di direktori aplikasi
       if ((_historyImagePath == null || _historyImagePath!.isEmpty) &&
@@ -414,23 +436,28 @@ class _PracticeQuizScreenState extends State<PracticeQuizScreen>
                 ),
         );
 
-        // Jalankan klasifikasi TFLite untuk 1 hasil kecocokan spesifik terhadap modul (raw bytes aman di Web & Android)
-        final evalResult = await BatikClassifierService.instance
-            .classifyForModule(
-              _photoBytes ?? _photo!,
-              targetMotifId: widget.module.motifId,
-              targetMotifSlug: targetMotif.slug,
-              targetModuleTitle: widget.module.title,
-              availableMotifs: motifs,
-            );
+        // Jalankan klasifikasi berbasis embedding + cosine similarity (sama dengan Scan Foto)
+        final analysis = await BatikClassifierService.instance.analyzeForModule(
+          _photoBytes ?? _photo!,
+          targetMotifId: widget.module.motifId,
+          targetMotifSlug: targetMotif.slug,
+          targetModuleTitle: widget.module.title,
+          passingScore: widget.module.passingScore,
+          availableMotifs: motifs,
+        );
 
-        final fitScore = evalResult?.confidence ?? 0.0;
-        final passingThreshold = (widget.module.passingScore) / 100.0;
-        // Nilai <= passingScore (70%) dianggap belum lolos. Wajib > passingScore untuk lolos.
-        final passed =
-            fitScore > (passingThreshold > 0 ? passingThreshold : 0.70);
-        final motifName =
-            evalResult?.motifName ?? widget.module.title.replaceAll('\n', ' ');
+        if (!mounted) return;
+        if (analysis == null || analysis.top1 == null) {
+          setState(() => _isAnalyzing = false);
+          _snack('Model AI belum siap atau gagal menganalisis gambar.');
+          return;
+        }
+
+        final top1 = analysis.top1!;
+        final fitScore = top1.confidence;
+        final passed = analysis.isPracticePassed;
+        final motifName = top1.motifName;
+        final matches = buildMotifMatches(analysis.matches, motifs);
 
         String? savedPermanentPath;
         if (!kIsWeb) {
@@ -463,12 +490,45 @@ class _PracticeQuizScreenState extends State<PracticeQuizScreen>
 
         setState(() {
           _isAnalyzing = false;
-          _hasResult = true;
           _evaluatedScore = fitScore;
           _evaluatedPassed = passed;
           _evaluatedMotifName = motifName;
+          _evaluatedCategory = analysis.category;
+          _evaluatedMatches = matches;
+          _evaluatedTargetMatched = analysis.isTargetMatched;
+          _evaluatedFeedback = analysis.practiceFeedback;
         });
         _playResultEffectOnce();
+
+        // Tampilkan bottom sheet yang sama seperti Scan Foto di Beranda
+        showScanResultBottomSheet(
+          context: context,
+          matches: matches,
+          category: analysis.category,
+          photoPreview: _buildPracticePhotoThumbnail(),
+          isPracticeMode: true,
+          targetModuleTitle: widget.module.title.replaceAll('\n', ' '),
+          isTargetMatched: analysis.isTargetMatched,
+          isPracticePassed: passed,
+          practiceFeedback: analysis.practiceFeedback,
+          onScanAgain: () {
+            _playPracticeClick();
+            _cleanTemporaryPhoto();
+            if (mounted) {
+              setState(() {
+                _resultEffectTriggered = false;
+                _photo = null;
+                _photoBytes = null;
+              });
+            }
+          },
+          onBackToHome: _returnToHome,
+        ).whenComplete(() {
+          if (mounted) {
+            _resultEffectTriggered = false;
+            _cleanTemporaryPhoto();
+          }
+        });
       } catch (e) {
         if (mounted) setState(() => _isAnalyzing = false);
         _snack('Gagal menilai hasil praktikum: $e');
@@ -1021,25 +1081,33 @@ class _PracticeQuizScreenState extends State<PracticeQuizScreen>
     }
 
     return const Center(
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Icon(Icons.check, color: Colors.white, size: 18),
-          Text(
-            'Foto\nKaryamu',
-            textAlign: TextAlign.center,
-            style: TextStyle(
-              color: Colors.white,
-              fontSize: 10,
-              fontWeight: FontWeight.bold,
-            ),
+      child: FittedBox(
+        fit: BoxFit.scaleDown,
+        child: Padding(
+          padding: EdgeInsets.all(4),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(Icons.check, color: Colors.white, size: 16),
+              Text(
+                'Foto\nKaryamu',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  color: Colors.white,
+                  fontSize: 9.5,
+                  height: 1.15,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+            ],
           ),
-        ],
+        ),
       ),
     );
   }
 
-  // Layar Hasil Penilaian Praktikum
+  // Layar Hasil Penilaian Praktikum (mode riwayat menggunakan tampilan yang sama)
   Widget _buildHasilPenilaianView(BuildContext context, bool isDark) {
     return Scaffold(
       backgroundColor: isDark ? AppTheme.darkBackground : AppTheme.background,
@@ -1072,448 +1140,27 @@ class _PracticeQuizScreenState extends State<PracticeQuizScreen>
           ],
         ),
         centerTitle: true,
-        actions: const [
-          Padding(
-            padding: EdgeInsets.only(right: 16),
-            child: CircleAvatar(
-              radius: 16,
-              backgroundColor: AppTheme.primary,
-              child: Icon(Icons.person, color: Colors.white, size: 16),
-            ),
-          ),
-        ],
       ),
-      body: SingleChildScrollView(
-        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            // Card Foto Karyamu & Info Waktu
-            Container(
-              padding: const EdgeInsets.all(16),
-              decoration: BoxDecoration(
-                color: isDark ? AppTheme.darkSurface : Colors.white,
-                borderRadius: BorderRadius.circular(22),
-                border: Border.all(
-                  color: isDark ? AppTheme.darkBorder : AppTheme.border,
-                ),
-              ),
-              child: Row(
-                children: [
-                  Container(
-                    width: 68,
-                    height: 68,
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF382516),
-                      borderRadius: BorderRadius.circular(16),
-                      border: Border.all(
-                        color: AppTheme.accentGold.withValues(alpha: 0.5),
-                      ),
-                    ),
-                    child: _buildPracticePhotoThumbnail(),
-                  ),
-                  const SizedBox(width: 14),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          children: [
-                            const Icon(
-                              Icons.draw,
-                              size: 14,
-                              color: AppTheme.primary,
-                            ),
-                            const SizedBox(width: 4),
-                            Expanded(
-                              child: Text(
-                                'KUIS PRAKTIK MODUL ${widget.module.id}',
-                                style: AppTheme.satoshi(
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.bold,
-                                  color: AppTheme.primary,
-                                ),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 4),
-                        Text(
-                          _historyTime != null
-                              ? 'Diambil pada $_historyTime'
-                              : 'Diambil pada baru saja',
-                          style: AppTheme.inter(
-                            fontSize: 12,
-                            color: AppTheme.textSecondary,
-                          ),
-                        ),
-                        const SizedBox(height: 4),
-                        GestureDetector(
-                          onTap: () {
-                            _cleanTemporaryPhoto();
-                            setState(() {
-                              _resultEffectTriggered = false;
-                              _hasResult = false;
-                              _historyImagePath = null;
-                              _historyTime = null;
-                            });
-                          },
-                          child: const Row(
-                            children: [
-                              Icon(
-                                Icons.replay,
-                                size: 14,
-                                color: AppTheme.primaryDark,
-                              ),
-                              SizedBox(width: 4),
-                              Text(
-                                'Ambil / Unggah Ulang',
-                                style: TextStyle(
-                                  color: AppTheme.primaryDark,
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.bold,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 18),
-
-            // Card Kecocokan Asal Daerah
-            Container(
-              padding: const EdgeInsets.all(20),
-              decoration: BoxDecoration(
-                color: isDark ? AppTheme.darkSurface : Colors.white,
-                borderRadius: BorderRadius.circular(24),
-                border: Border.all(
-                  color: isDark ? AppTheme.darkBorder : AppTheme.border,
-                ),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Container(
-                        padding: const EdgeInsets.all(6),
-                        decoration: BoxDecoration(
-                          color: AppTheme.primary.withValues(alpha: 0.1),
-                          shape: BoxShape.circle,
-                        ),
-                        child: const Icon(
-                          Icons.radar,
-                          color: AppTheme.primary,
-                          size: 18,
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              'Evaluasi Ornamen Batik',
-                              style: AppTheme.satoshi(
-                                fontSize: 16,
-                                fontWeight: FontWeight.bold,
-                              ),
-                            ),
-                            Text(
-                              'Klasifikasi AI On-Device TensorFlow Lite (1 Hasil Tunggal)',
-                              style: AppTheme.inter(
-                                fontSize: 11,
-                                color: AppTheme.textSecondary,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      Icon(
-                        _evaluatedPassed
-                            ? Icons.check_circle
-                            : Icons.warning_amber_rounded,
-                        color: _evaluatedPassed
-                            ? const Color(0xFF2E7D32)
-                            : const Color(0xFFD32F2F),
-                        size: 24,
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 18),
-
-                  Builder(
-                    builder: (context) {
-                      final int displayPercent =
-                          (_evaluatedScore > 1.0
-                                  ? _evaluatedScore
-                                  : _evaluatedScore * 100)
-                              .round()
-                              .clamp(0, 100);
-                      return _buildDaerahItem(
-                        _evaluatedMotifName.isNotEmpty
-                            ? _evaluatedMotifName[0].toUpperCase()
-                            : 'M',
-                        _evaluatedMotifName.isNotEmpty
-                            ? _evaluatedMotifName
-                            : widget.module.title,
-                        displayPercent,
-                        isTop: true,
-                        badge:
-                            '${BatikClassifierService.getRatingDisplay(_evaluatedScore)} (${_evaluatedPassed ? "Lulus" : "Belum Lulus"})',
-                      );
-                    },
-                  ),
-                  const SizedBox(height: 18),
-
-                  Text(
-                    'ⓘ  Hasil evaluasi mengukur tingkat kemiripan ornamen, goresan canting, dan isen-isen karyamu terhadap modul ${widget.module.title}.',
-                    style: AppTheme.inter(
-                      fontSize: 12,
-                      color: AppTheme.textMuted,
-                      height: 1.4,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 18),
-
-            // Ketentuan Penilaian
-            Container(
-              padding: const EdgeInsets.all(18),
-              decoration: BoxDecoration(
-                color: isDark ? AppTheme.darkSurface : Colors.white,
-                borderRadius: BorderRadius.circular(20),
-                border: Border.all(
-                  color: isDark ? AppTheme.darkBorder : AppTheme.border,
-                ),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      const Icon(Icons.rule, color: AppTheme.primary, size: 18),
-                      const SizedBox(width: 8),
-                      Text(
-                        'Ketentuan Penilaian',
-                        style: AppTheme.satoshi(
-                          fontSize: 14,
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 10),
-                  _buildKetentuanBullet(
-                    '> 70%: Sangat Mirip (Lulus)',
-                    const Color(0xFFD49B45),
-                  ),
-                  const SizedBox(height: 6),
-                  _buildKetentuanBullet(
-                    '50% - 70%: Cukup Mirip (Belum Lulus)',
-                    const Color(0xFF5A3416),
-                  ),
-                  const SizedBox(height: 6),
-                  _buildKetentuanBullet(
-                    '< 50%: Perlu Dilatih (Belum Lulus)',
-                    const Color(0xFF8A827B),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 20),
-
-            // Tombol Coba Praktik Lagi (Tombol Riwayat tidak ditampilkan di sini karena pengguna sudah berada di halaman hasil)
-            ElevatedButton.icon(
-              onPressed: () {
-                _playPracticeClick();
-                _cleanTemporaryPhoto();
-                setState(() {
-                  _resultEffectTriggered = false;
-                  _hasResult = false;
-                  _historyImagePath = null;
-                  _historyTime = null;
-                });
-              },
-              icon: const Icon(Icons.replay, size: 18, color: Colors.white),
-              label: const Text(
-                'Coba Praktik Lagi',
-                style: TextStyle(
-                  color: Colors.white,
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: const Color(0xFF5A3416),
-                foregroundColor: Colors.white,
-                minimumSize: const Size.fromHeight(50),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(14),
-                ),
-              ),
-            ),
-            const SizedBox(height: 10),
-
-            Center(
-              child: TextButton.icon(
-                onPressed: _returnToHome,
-                icon: const Icon(
-                  Icons.home_outlined,
-                  size: 16,
-                  color: AppTheme.textSecondary,
-                ),
-                label: Text(
-                  'Kembali ke Beranda',
-                  style: AppTheme.inter(
-                    fontSize: 13,
-                    color: AppTheme.textSecondary,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ),
-            ),
-          ],
-        ),
+      body: ScanResultSheetContent(
+        matches: _evaluatedMatches,
+        category: _evaluatedCategory,
+        photoPreview: _buildPracticePhotoThumbnail(),
+        isPracticeMode: true,
+        targetModuleTitle: widget.module.title.replaceAll('\n', ' '),
+        isTargetMatched: _evaluatedTargetMatched,
+        isPracticePassed: _evaluatedPassed,
+        practiceFeedback: _evaluatedFeedback,
+        onScanAgain: () {
+          _playPracticeClick();
+          _cleanTemporaryPhoto();
+          setState(() {
+            _resultEffectTriggered = false;
+            _hasResult = false;
+            _historyImagePath = null;
+          });
+        },
+        onBackToHome: _returnToHome,
       ),
-    );
-  }
-
-  Widget _buildDaerahItem(
-    String letter,
-    String name,
-    int percent, {
-    bool isTop = false,
-    String? badge,
-  }) {
-    final int cleanPercent = percent.clamp(0, 100);
-    return Column(
-      children: [
-        Row(
-          children: [
-            Container(
-              width: 32,
-              height: 32,
-              decoration: BoxDecoration(
-                color: isTop
-                    ? const Color(0xFFF7E6D2)
-                    : const Color(0xFFEBE6E1),
-                shape: BoxShape.circle,
-              ),
-              child: Center(
-                child: Text(
-                  letter,
-                  style: const TextStyle(
-                    fontWeight: FontWeight.bold,
-                    fontSize: 13,
-                    color: Color(0xFF5A3416),
-                  ),
-                ),
-              ),
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    name,
-                    style: AppTheme.satoshi(
-                      fontSize: 15,
-                      fontWeight: FontWeight.bold,
-                    ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  if (badge != null) ...[
-                    const SizedBox(height: 3),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 2,
-                      ),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFFFCECDA),
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          const Icon(
-                            Icons.star,
-                            size: 11,
-                            color: AppTheme.accentGold,
-                          ),
-                          const SizedBox(width: 4),
-                          Flexible(
-                            child: Text(
-                              badge,
-                              style: const TextStyle(
-                                color: Color(0xFF7A4B29),
-                                fontSize: 10,
-                                fontWeight: FontWeight.bold,
-                              ),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ],
-              ),
-            ),
-            const SizedBox(width: 10),
-            Text(
-              '$cleanPercent%',
-              style: AppTheme.satoshi(
-                fontSize: 18,
-                fontWeight: FontWeight.bold,
-                color: const Color(0xFF5A3416),
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 6),
-        ClipRRect(
-          borderRadius: BorderRadius.circular(4),
-          child: LinearProgressIndicator(
-            value: cleanPercent / 100.0,
-            minHeight: 8,
-            backgroundColor: const Color(0xFFF0EBE1),
-            valueColor: AlwaysStoppedAnimation<Color>(
-              isTop ? AppTheme.accentGold : const Color(0xFF5A3416),
-            ),
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildKetentuanBullet(String text, Color dotColor) {
-    return Row(
-      children: [
-        Container(
-          width: 8,
-          height: 8,
-          decoration: BoxDecoration(color: dotColor, shape: BoxShape.circle),
-        ),
-        const SizedBox(width: 8),
-        Text(
-          text,
-          style: AppTheme.inter(fontSize: 12, color: AppTheme.textSecondary),
-        ),
-      ],
     );
   }
 }
