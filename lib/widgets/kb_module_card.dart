@@ -19,8 +19,18 @@ const double _kWaveHeight = 18;
 class KbModuleCard extends StatelessWidget {
   final ModuleModel module;
   final bool isDark;
+  final EdgeInsetsGeometry? margin;
 
-  const KbModuleCard({super.key, required this.module, required this.isDark});
+  /// Kunci opsional untuk menyorot tombol aksi pada tur onboarding.
+  final GlobalKey? actionKey;
+
+  const KbModuleCard({
+    super.key,
+    required this.module,
+    required this.isDark,
+    this.margin,
+    this.actionKey,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -34,7 +44,7 @@ class KbModuleCard extends StatelessWidget {
         : (isDark ? AppTheme.darkBorder : const Color(0xFFE5D3B8));
 
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
+      padding: margin ?? const EdgeInsets.fromLTRB(16, 0, 16, 14),
       child: Container(
         clipBehavior: Clip.antiAlias,
         decoration: BoxDecoration(
@@ -200,6 +210,8 @@ class KbModuleCard extends StatelessWidget {
       children: [
         Text(
           module.description,
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
           style: AppTheme.inter(
             fontSize: 12,
             height: 1.45,
@@ -268,6 +280,7 @@ class KbModuleCard extends StatelessWidget {
     final fg = isDone ? _kCream : _kBrown;
 
     return Material(
+      key: actionKey,
       color: bg,
       borderRadius: BorderRadius.circular(14),
       clipBehavior: Clip.antiAlias,
