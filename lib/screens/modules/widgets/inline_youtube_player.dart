@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
 import '../../../core/theme/app_theme.dart';
+import '../../../core/utils/youtube_link.dart';
 import 'youtube_webview_config.dart';
 
 /// Pemutar YouTube yang berjalan langsung di dalam aplikasi.
@@ -18,12 +19,16 @@ class InlineYoutubePlayer extends StatefulWidget {
   /// Bila true, pemutar mengisi seluruh ruang tersedia (mode layar penuh).
   final bool fill;
 
+  /// Bila true, video langsung diputar otomatis setelah dimuat.
+  final bool autoplay;
+
   const InlineYoutubePlayer({
     super.key,
     required this.videoId,
     required this.title,
     this.onOpenFullscreen,
     this.fill = false,
+    this.autoplay = false,
   });
 
   @override
@@ -45,6 +50,8 @@ class _InlineYoutubePlayerState extends State<InlineYoutubePlayer> {
     _createController();
   }
 
+  bool get _isDrive => YoutubeLink.isGoogleDriveId(widget.videoId);
+
   void _createController() {
     final controller = WebViewController()
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
@@ -53,21 +60,40 @@ class _InlineYoutubePlayerState extends State<InlineYoutubePlayer> {
       ..addJavaScriptChannel(
         YoutubeWebViewConfig.bridgeChannel,
         onMessageReceived: (message) {
-          // Dilaporkan dari dalam halaman bila YouTube menolak pemutaran.
+          // Dilaporkan dari dalam halaman bila pemutar menolak pemutaran.
           _fallbackToMobileWatch();
         },
       )
       ..setNavigationDelegate(
         NavigationDelegate(
+          onNavigationRequest: (request) {
+            // Tahan navigasi pop-out Google Drive agar user tidak keluar ke browser.
+            if (_isDrive &&
+                request.url.contains('drive.google.com') &&
+                request.url.contains('/view')) {
+              return NavigationDecision.prevent;
+            }
+            return NavigationDecision.navigate;
+          },
           onPageStarted: (_) {
             if (mounted) setState(() => _isLoading = true);
           },
           onPageFinished: (_) {
             if (mounted) setState(() => _isLoading = false);
+            if (_isDrive) {
+              _controller?.runJavaScript('''
+                try {
+                  var style = document.createElement('style');
+                  style.innerHTML = '.ndfHFb-c4YZDc-Wrql6b, [aria-label="Pop-out"], [data-tooltip="Pop-out"] { display: none !important; }';
+                  document.head.appendChild(style);
+                  ${widget.autoplay ? "var v = document.querySelector('video'); if (v) { v.play(); }" : ""}
+                } catch (e) {}
+              ''');
+            }
           },
           onWebResourceError: (error) {
             if (error.isForMainFrame != true) return;
-            // Gagal memuat halaman utama: coba halaman tonton mobile.
+            // Gagal memuat halaman utama: coba cadangan atau tampilkan ulang.
             _fallbackToMobileWatch();
           },
         ),
@@ -90,7 +116,15 @@ class _InlineYoutubePlayerState extends State<InlineYoutubePlayer> {
     if (controller == null) return;
 
     try {
-      await YoutubeWebViewConfig.load(controller, widget.videoId);
+      if (_isDrive) {
+        await YoutubeWebViewConfig.loadGoogleDrive(controller, widget.videoId);
+      } else {
+        await YoutubeWebViewConfig.load(
+          controller,
+          widget.videoId,
+          autoplay: widget.autoplay,
+        );
+      }
     } catch (_) {
       await _fallbackToMobileWatch();
       return;
@@ -106,7 +140,7 @@ class _InlineYoutubePlayerState extends State<InlineYoutubePlayer> {
 
   Future<void> _fallbackToMobileWatch() async {
     if (!mounted) return;
-    if (_usingMobileWatch) {
+    if (_isDrive || _usingMobileWatch) {
       _showError();
       return;
     }
@@ -154,7 +188,7 @@ class _InlineYoutubePlayerState extends State<InlineYoutubePlayer> {
               ),
             ),
 
-          if (!_hasError && !_isLoading)
+          if (!_hasError && !_isLoading && !widget.fill && widget.onOpenFullscreen != null)
             Positioned(
               top: 8,
               right: 8,
@@ -199,13 +233,18 @@ class _InlineYoutubePlayerState extends State<InlineYoutubePlayer> {
       child: Stack(
         fit: StackFit.expand,
         children: [
-          Image.network(
-            'https://img.youtube.com/vi/${widget.videoId}/hqdefault.jpg',
-            fit: BoxFit.cover,
-            errorBuilder: (context, error, stack) => ColoredBox(
+          if (!_isDrive)
+            Image.network(
+              'https://img.youtube.com/vi/${widget.videoId}/hqdefault.jpg',
+              fit: BoxFit.cover,
+              errorBuilder: (context, error, stack) => ColoredBox(
+                color: isDark ? AppTheme.darkSurface : const Color(0xFF2B2020),
+              ),
+            )
+          else
+            ColoredBox(
               color: isDark ? AppTheme.darkSurface : const Color(0xFF2B2020),
             ),
-          ),
           ColoredBox(color: Colors.black.withValues(alpha: 0.45)),
           Center(
             child: Column(

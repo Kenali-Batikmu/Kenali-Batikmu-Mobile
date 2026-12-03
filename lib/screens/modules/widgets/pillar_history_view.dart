@@ -1,11 +1,9 @@
 import 'package:flutter/material.dart';
-import 'package:url_launcher/url_launcher.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/utils/youtube_link.dart';
 import '../../../models/app_models.dart';
 import 'expansion_card.dart';
 import 'inapp_youtube_player.dart';
-import 'inline_youtube_player.dart';
 
 /// Halaman Pilar 1: Teori, Sejarah & Makna Filosofis Motif Batik
 class PillarHistoryView extends StatelessWidget {
@@ -159,13 +157,7 @@ class PillarHistoryView extends StatelessWidget {
           const SizedBox(height: 16),
 
           if (youtubeVideoId.isNotEmpty) ...[
-            InlineYoutubePlayer(
-              videoId: youtubeVideoId,
-              title: module.title,
-              onOpenFullscreen: () => _openInAppPlayer(context),
-            ),
-            const SizedBox(height: 10),
-            _buildYoutubeButton(),
+            _buildYoutubePreviewCard(context),
             const SizedBox(height: 20),
           ],
 
@@ -225,60 +217,88 @@ class PillarHistoryView extends StatelessWidget {
     );
   }
 
-  Widget _buildYoutubeButton() {
-    return Material(
-      color: isDark ? AppTheme.darkSurface : const Color(0xFFFBF7F2),
-      borderRadius: BorderRadius.circular(14),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(14),
-        onTap: _openInBrowser,
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: isDark ? AppTheme.darkBorder : AppTheme.border),
-          ),
-          child: Row(
-            children: [
-              Container(
-                padding: const EdgeInsets.all(6),
-                decoration: BoxDecoration(
-                  color: const Color(0xFFFF0000).withValues(alpha: 0.12),
-                  shape: BoxShape.circle,
-                ),
-                child: const Icon(
-                  Icons.play_circle_filled_rounded,
-                  color: Color(0xFFFF0000),
-                  size: 20,
-                ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'Buka di YouTube',
-                      style: AppTheme.satoshi(
-                        fontSize: 13,
-                        fontWeight: FontWeight.bold,
-                        color: isDark ? Colors.white : AppTheme.textPrimary,
+  Widget _buildYoutubePreviewCard(BuildContext context) {
+    final isDrive = YoutubeLink.isGoogleDriveId(youtubeVideoId);
+
+    Widget buildFallbackCover() {
+      if (module.coverImage != null) {
+        return Image.asset(module.coverImage!, fit: BoxFit.cover);
+      }
+      return ColoredBox(
+        color: isDark ? AppTheme.darkSurface : const Color(0xFF2B2020),
+      );
+    }
+
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(16),
+      child: AspectRatio(
+        aspectRatio: 16 / 9,
+        child: Material(
+          color: Colors.black,
+          child: InkWell(
+            onTap: () => _openInAppPlayer(context),
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                if (isDrive)
+                  buildFallbackCover()
+                else
+                  Image.network(
+                    'https://img.youtube.com/vi/$youtubeVideoId/hqdefault.jpg',
+                    fit: BoxFit.cover,
+                    errorBuilder: (context, error, stack) => buildFallbackCover(),
+                  ),
+                ColoredBox(color: Colors.black.withValues(alpha: 0.35)),
+                Center(
+                  child: Container(
+                    width: 60,
+                    height: 60,
+                    decoration: BoxDecoration(
+                      color: AppTheme.primary.withValues(alpha: 0.92),
+                      shape: BoxShape.circle,
+                      border: Border.all(
+                        color: AppTheme.secondary.withValues(alpha: 0.85),
+                        width: 1.5,
                       ),
+                      boxShadow: [
+                        BoxShadow(
+                          color: Colors.black.withValues(alpha: 0.35),
+                          blurRadius: 12,
+                          offset: const Offset(0, 4),
+                        ),
+                      ],
                     ),
-                    const SizedBox(height: 2),
-                    Text(
-                      'Cadangan bila video tidak muncul di dalam aplikasi',
-                      style: AppTheme.inter(fontSize: 11, color: AppTheme.textSecondary),
+                    child: const Icon(
+                      Icons.play_arrow_rounded,
+                      color: Colors.white,
+                      size: 34,
                     ),
-                  ],
+                  ),
                 ),
-              ),
-              Icon(
-                Icons.open_in_new_rounded,
-                size: 16,
-                color: isDark ? Colors.white70 : AppTheme.textSecondary,
-              ),
-            ],
+                Positioned(
+                  top: 8,
+                  right: 8,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                    decoration: BoxDecoration(
+                      color: Colors.black.withValues(alpha: 0.6),
+                      borderRadius: BorderRadius.circular(20),
+                    ),
+                    child: const Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(Icons.fullscreen_rounded, color: Colors.white, size: 15),
+                        SizedBox(width: 4),
+                        Text(
+                          'Putar layar penuh',
+                          style: TextStyle(color: Colors.white, fontSize: 10),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
       ),
@@ -294,17 +314,5 @@ class PillarHistoryView extends StatelessWidget {
         ),
       ),
     );
-  }
-
-  /// Membuka video di aplikasi YouTube/browser sebagai jalur cadangan.
-  Future<void> _openInBrowser() async {
-    final videoId = YoutubeLink.extractVideoId(youtubeVideoId);
-    if (videoId == null) return;
-    try {
-      await launchUrl(
-        YoutubeLink.watchUri(videoId),
-        mode: LaunchMode.externalApplication,
-      );
-    } catch (_) {}
   }
 }
