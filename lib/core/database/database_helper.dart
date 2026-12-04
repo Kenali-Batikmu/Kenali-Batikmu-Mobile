@@ -102,7 +102,7 @@ class DatabaseHelper {
 
     return await openDatabase(
       path,
-      version: 7,
+      version: 8,
       onCreate: _createDB,
       onUpgrade: (db, oldVersion, newVersion) async {
         if (oldVersion < 3) {
@@ -117,6 +117,9 @@ class DatabaseHelper {
           } catch (_) {}
         }
         await _ensureSeedData(db);
+        if (oldVersion < 8) {
+          await _applyCuratedModuleDefaults(db);
+        }
         await _ensureQuizQuestionsSeeded(db);
       },
       onOpen: (db) async {
@@ -386,8 +389,7 @@ class DatabaseHelper {
       }
     }
 
-    // Patch cover_image untuk semua 20 modul batik dari assets lokal
-    // Setiap kali app dibuka, pastikan path cover_image sudah benar (UPSERT aman)
+    // Isi cover_image hanya jika kosong agar pembaruan cover dari Supabase tidak ditimpa ulang
     const moduleCoverImages = {
       1:  'assets/images/batik/betawi_cover.webp',
       2:  'assets/images/batik/bokor_kencono_cover.webp',
@@ -412,9 +414,8 @@ class DatabaseHelper {
     };
     for (final entry in moduleCoverImages.entries) {
       try {
-        // UPDATE tanpa kondisi — selalu perbarui ke path standar modules/
         await db.rawUpdate(
-          'UPDATE modules SET cover_image = ? WHERE id = ?',
+          "UPDATE modules SET cover_image = ? WHERE id = ? AND (cover_image IS NULL OR TRIM(cover_image) = '')",
           [entry.value, entry.key],
         );
       } catch (e) {
@@ -422,9 +423,26 @@ class DatabaseHelper {
       }
     }
 
-    // Pastikan tautan video edukasi Google Drive hanya terisi untuk 9 modul
-    // kurasi (Betawi, Buketan, Dayak, Jlamprang, Mega Mendung, Sido Luhur,
-    // Sido Mukti, Wahyu Tumurun, Wirasat) dan kosong pada 11 modul lainnya.
+    // Jika database lokal masih menyimpan tautan YouTube lawas, migrasikan sekali ke
+    // kurasi Google Drive & urutan terbaru tanpa menimpa sinkronisasi cloud berikutnya.
+    try {
+      final legacyYtCount = Sqflite.firstIntValue(
+            await db.rawQuery(
+              "SELECT COUNT(*) FROM modules WHERE video_url LIKE '%youtube.com%' OR video_url LIKE '%youtu.be%'",
+            ),
+          ) ??
+          0;
+      if (legacyYtCount > 0) {
+        await _applyCuratedModuleDefaults(db);
+      }
+    } catch (e) {
+      debugPrint('DatabaseHelper legacy video check: $e');
+    }
+  }
+
+  /// Migrasi sekali jalan dari skema lama (YouTube & urutan lama) ke kurasi
+  /// 9 modul Google Drive + urutan terbaru (order_no 1-9 bervideo, 10-20 kosong).
+  Future<void> _applyCuratedModuleDefaults(Database db) async {
     const moduleVideoUrls = {
       1: 'https://drive.google.com/file/d/1wCprvyE7H7dvK3kbeeKWOCSIwGev5eHa/view?usp=drive_link',
       3: 'https://drive.google.com/file/d/1TxOdFCpY3PXECAxO_zNBXL_t4sFeJKlJ/view?usp=sharing',
@@ -443,7 +461,7 @@ class DatabaseHelper {
           [entry.value, entry.key, entry.value],
         );
       } catch (e) {
-        debugPrint('DatabaseHelper _ensureSeedData video patch: $e');
+        debugPrint('DatabaseHelper _applyCuratedModuleDefaults video patch: $e');
       }
     }
     try {
@@ -451,10 +469,9 @@ class DatabaseHelper {
         "UPDATE modules SET video_url = '' WHERE id NOT IN (1, 3, 4, 5, 8, 11, 12, 19, 20) AND (video_url IS NOT NULL AND TRIM(video_url) <> '')",
       );
     } catch (e) {
-      debugPrint('DatabaseHelper _ensureSeedData clear video patch: $e');
+      debugPrint('DatabaseHelper _applyCuratedModuleDefaults clear video patch: $e');
     }
 
-    // Urutan modul: 1-9 adalah 9 modul bervideo, 10-20 adalah 11 modul tanpa video.
     const moduleOrderNumbers = {
       1: 1,
       3: 2,
@@ -496,7 +513,7 @@ class DatabaseHelper {
         });
       }
     } catch (e) {
-      debugPrint('DatabaseHelper _ensureSeedData order_no patch: $e');
+      debugPrint('DatabaseHelper _applyCuratedModuleDefaults order_no patch: $e');
     }
   }
 
