@@ -839,7 +839,7 @@ class _PillarQuizPreviewState extends State<PillarQuizPreview>
                           ),
                           const SizedBox(height: 12),
                           Text(
-                            'Gambarlah motif batik ini, lalu pindai hasil karyamu untuk melihat seberapa mirip dengan aslinya.',
+                            'Pindai atau unggah foto motif ${widget.module.title} untuk mengevaluasi ketepatan pengenalan motif sebagai nilai kuis praktikmu.',
                             style: AppTheme.inter(
                               fontSize: 13,
                               color: isDark
