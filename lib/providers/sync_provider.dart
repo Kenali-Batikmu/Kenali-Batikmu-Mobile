@@ -54,6 +54,16 @@ class SyncProvider with ChangeNotifier {
         await DatabaseHelper.instance.upsertModules(cloudModules);
       }
 
+      final cloudContents = await SupabaseService.instance.fetchModuleContents();
+      if (cloudContents.isNotEmpty) {
+        await DatabaseHelper.instance.moduleDao.upsertModuleContents(cloudContents);
+      }
+
+      final cloudGallery = await SupabaseService.instance.fetchModuleGalleryImages();
+      if (cloudGallery.isNotEmpty) {
+        await DatabaseHelper.instance.moduleDao.upsertModuleGalleryImages(cloudGallery);
+      }
+
       final updatedMotifs = await DatabaseHelper.instance.getAllMotifs();
       final updatedModules = await DatabaseHelper.instance.getAllModules(
         userId: userId,
@@ -61,7 +71,11 @@ class SyncProvider with ChangeNotifier {
       );
 
       onMasterDataUpdated(updatedMotifs, updatedModules);
-      debugPrint('SyncProvider: Berhasil sinkronisasi master data (${cloudMotifs.length} motif, ${cloudModules.length} modul)');
+      debugPrint(
+        'SyncProvider: Berhasil sinkronisasi master data '
+        '(${cloudMotifs.length} motif, ${cloudModules.length} modul, '
+        '${cloudContents.length} materi, ${cloudGallery.length} galeri)',
+      );
       return true;
     } catch (e) {
       debugPrint('SyncProvider syncMasterDataFromCloud error: $e');

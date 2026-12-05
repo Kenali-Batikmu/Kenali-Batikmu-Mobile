@@ -173,8 +173,16 @@ void main() {
       );
 
       final modules = await DatabaseHelper.instance.getAllModules();
-      for (final module in modules) {
+      for (var i = 0; i < modules.length; i++) {
+        final module = modules[i];
         final url = module.content?.sejarahDanFilosofi.youtubeUrl ?? '';
+        if (i < 9) {
+          expect(videoModuleIds.contains(module.id), isTrue,
+              reason: 'urutan ${i + 1} (${module.title}) harus modul bervideo');
+        } else {
+          expect(videoModuleIds.contains(module.id), isFalse,
+              reason: 'urutan ${i + 1} (${module.title}) harus modul tanpa video');
+        }
         if (videoModuleIds.contains(module.id)) {
           expect(url, contains('drive.google.com'), reason: '${module.title} wajib pakai Google Drive');
           final extracted = YoutubeLink.extractVideoId(url);

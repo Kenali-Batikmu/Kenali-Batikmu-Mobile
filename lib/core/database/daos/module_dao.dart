@@ -74,7 +74,10 @@ class ModuleDao {
     }
   }
 
-  /// Sinkronisasi daftar modul dari cloud ke SQLite lokal (UPSERT)
+  /// Sinkronisasi daftar modul dari cloud ke SQLite lokal (Non-Empty Cloud Sync).
+  /// Payload lengkap dari Supabase memperbarui judul, deskripsi, cover (.webp),
+  /// video_url, passing_score, dan order_no dengan aman. Payload kosong/lawas
+  /// (misal cover kosong atau judul generik) tetap ditolak agar data kurasi aman.
   Future<int> upsertModules(List<Map<String, dynamic>> modules) async {
     final db = await _getDb();
     if (db == null || modules.isEmpty) return 0;
@@ -112,50 +115,175 @@ class ModuleDao {
         return text.isEmpty ? null : text;
       }
 
-      for (var m in modules) {
-        final id = m['id'] as int?;
-        if (id == null) continue;
-        final existing = existingById[id];
+      await db.transaction((txn) async {
+        // Kumpulkan modul terkurasi yang mengubah order_no agar digeser sementara
+        final pendingOrders = <int, int>{};
 
-        // Data kurasi lokal (judul, deskripsi, cover, video) tidak boleh
-        // ditimpa oleh cloud yang masih kosong/basi. Cloud hanya dipakai
-        // untuk modul yang belum ada di perangkat.
-        if (existing != null) {
-          final incomingScore = m['passing_score'];
-          if (incomingScore is int && incomingScore != existing['passing_score']) {
-            await db.update(
-              'modules',
-              {'passing_score': incomingScore},
-              where: 'id = ?',
-              whereArgs: [id],
-            );
+        for (final m in modules) {
+          final id = m['id'] as int?;
+          if (id == null) continue;
+          final existing = existingById[id];
+
+          final incomingVideoRaw = m['video_url'];
+          final incomingVideo = nonEmpty(incomingVideoRaw);
+          final incomingCover = normalizeNullableAssetPath(nonEmpty(m['cover_image']));
+          final incomingTitle = nonEmpty(m['title']);
+          final incomingDesc = nonEmpty(m['description']);
+
+          if (existing != null) {
+            final existingCover = nonEmpty(existing['cover_image']);
+            final existingTitle = nonEmpty(existing['title']) ?? '';
+            final isStaleLegacyPayload = incomingCover == null &&
+                (existingCover != null ||
+                    (incomingTitle != null &&
+                        incomingTitle.startsWith('Mengenal ') &&
+                        !existingTitle.startsWith('Mengenal ')));
+
+            if (isStaleLegacyPayload) {
+              final incomingScore = m['passing_score'];
+              if (incomingScore is int && incomingScore != existing['passing_score']) {
+                await txn.update(
+                  'modules',
+                  {'passing_score': incomingScore},
+                  where: 'id = ?',
+                  whereArgs: [id],
+                );
+              }
+              continue;
+            }
+
+            final updates = <String, Object?>{};
+            if (incomingTitle != null &&
+                !(incomingTitle.startsWith('Mengenal ') &&
+                    !existingTitle.startsWith('Mengenal '))) {
+              updates['title'] = incomingTitle;
+            }
+            if (incomingDesc != null) updates['description'] = incomingDesc;
+            if (incomingCover != null) updates['cover_image'] = incomingCover;
+            if (m.containsKey('video_url') && incomingVideoRaw != null) {
+              updates['video_url'] = incomingVideoRaw.toString().trim();
+            }
+            if (m['passing_score'] is int) {
+              updates['passing_score'] = m['passing_score'] as int;
+            }
+
+            if (updates.isNotEmpty) {
+              await txn.update(
+                'modules',
+                updates,
+                where: 'id = ?',
+                whereArgs: [id],
+              );
+            }
+
+            final incomingOrder = m['order_no'];
+            if (incomingOrder is int && incomingOrder != existing['order_no']) {
+              pendingOrders[id] = incomingOrder;
+            }
+            continue;
           }
-          continue;
+
+          await txn.insert(
+            'modules',
+            {
+              'id': id,
+              'motif_id': m['motif_id'] ?? id,
+              'title': incomingTitle ?? 'Modul $id',
+              'description': incomingDesc ?? '',
+              'cover_image': incomingCover ?? defaultCovers[id],
+              'video_url': incomingVideo ?? (incomingVideoRaw != null ? '' : null),
+              'passing_score': m['passing_score'] ?? 70,
+              'order_no': m['order_no'] ?? id,
+            },
+            conflictAlgorithm: ConflictAlgorithm.replace,
+          );
         }
 
-        final incomingVideo = nonEmpty(m['video_url']);
-        final incomingCover = normalizeNullableAssetPath(nonEmpty(m['cover_image']));
-        final title = nonEmpty(m['title']) ?? 'Modul $id';
-        final description = nonEmpty(m['description']) ?? '';
+        if (pendingOrders.isNotEmpty) {
+          // Geser sementara ke offset aman agar swap order_no bebas bentrok UNIQUE
+          for (final id in pendingOrders.keys) {
+            await txn.rawUpdate(
+              'UPDATE modules SET order_no = ? WHERE id = ?',
+              [10000 + id, id],
+            );
+          }
+          for (final entry in pendingOrders.entries) {
+            await txn.rawUpdate(
+              'UPDATE modules SET order_no = ? WHERE id = ?',
+              [entry.value, entry.key],
+            );
+          }
+        }
+      });
+      return modules.length;
+    } catch (e) {
+      debugPrint('ModuleDao upsertModules error: $e');
+      return 0;
+    }
+  }
 
-        await db.insert(
-          'modules',
+  /// Sinkronisasi materi konten pilar dari cloud ke SQLite lokal
+  Future<int> upsertModuleContents(List<Map<String, dynamic>> contents) async {
+    final db = await _getDb();
+    if (db == null || contents.isEmpty) return 0;
+    try {
+      final batch = db.batch();
+      for (final c in contents) {
+        final id = c['id'] as int?;
+        final moduleId = c['module_id'] as int?;
+        final title = (c['title']?.toString() ?? '').trim();
+        final body = (c['body']?.toString() ?? '').trim();
+        if (id == null || moduleId == null || title.isEmpty || body.isEmpty) continue;
+        batch.insert(
+          'module_contents',
           {
             'id': id,
-            'motif_id': m['motif_id'] ?? id,
+            'module_id': moduleId,
+            'pillar': c['pillar'] ?? 'sejarah_filosofi',
             'title': title,
-            'description': description,
-            'cover_image': incomingCover ?? defaultCovers[id],
-            'video_url': incomingVideo,
-            'passing_score': m['passing_score'] ?? 70,
-            'order_no': m['order_no'] ?? id,
+            'body': body,
+            'badge': c['badge'],
+            'order_no': c['order_no'] ?? 1,
+            'image_url': normalizeNullableAssetPath(c['image_url']?.toString()),
           },
           conflictAlgorithm: ConflictAlgorithm.replace,
         );
       }
-      return modules.length;
+      await batch.commit(noResult: true);
+      return contents.length;
     } catch (e) {
-      debugPrint('ModuleDao upsertModules error: $e');
+      debugPrint('ModuleDao upsertModuleContents error: $e');
+      return 0;
+    }
+  }
+
+  /// Sinkronisasi galeri foto modul dari cloud ke SQLite lokal
+  Future<int> upsertModuleGalleryImages(List<Map<String, dynamic>> gallery) async {
+    final db = await _getDb();
+    if (db == null || gallery.isEmpty) return 0;
+    try {
+      final batch = db.batch();
+      for (final g in gallery) {
+        final id = g['id'] as int?;
+        final moduleId = g['module_id'] as int?;
+        final imageUrl = normalizeNullableAssetPath(g['image_url']?.toString());
+        if (id == null || moduleId == null || imageUrl == null) continue;
+        batch.insert(
+          'module_gallery_images',
+          {
+            'id': id,
+            'module_id': moduleId,
+            'image_url': imageUrl,
+            'caption': g['caption'] ?? '',
+            'order_no': g['order_no'] ?? 1,
+          },
+          conflictAlgorithm: ConflictAlgorithm.replace,
+        );
+      }
+      await batch.commit(noResult: true);
+      return gallery.length;
+    } catch (e) {
+      debugPrint('ModuleDao upsertModuleGalleryImages error: $e');
       return 0;
     }
   }

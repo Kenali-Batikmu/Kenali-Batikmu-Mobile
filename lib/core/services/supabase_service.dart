@@ -107,6 +107,36 @@ class SupabaseService {
     }
   }
 
+  /// Ambil seluruh materi konten pilar dari Cloud Supabase
+  Future<List<Map<String, dynamic>>> fetchModuleContents() async {
+    if (!isReady || client == null) return [];
+    try {
+      final res = await client!
+          .from('module_contents')
+          .select()
+          .order('id', ascending: true);
+      return List<Map<String, dynamic>>.from(res);
+    } catch (e) {
+      debugPrint('Supabase fetchModuleContents error: $e');
+      return [];
+    }
+  }
+
+  /// Ambil seluruh daftar galeri foto modul dari Cloud Supabase
+  Future<List<Map<String, dynamic>>> fetchModuleGalleryImages() async {
+    if (!isReady || client == null) return [];
+    try {
+      final res = await client!
+          .from('module_gallery_images')
+          .select()
+          .order('id', ascending: true);
+      return List<Map<String, dynamic>>.from(res);
+    } catch (e) {
+      debugPrint('Supabase fetchModuleGalleryImages error: $e');
+      return [];
+    }
+  }
+
   /// Menyinkronkan hash kata sandi (setelah upgrade format) ke Supabase
   Future<bool> updateUserPassword({
     required String email,
