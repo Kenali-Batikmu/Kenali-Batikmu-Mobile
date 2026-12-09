@@ -191,5 +191,35 @@ void main() {
       expect(updated.galleryDone, isTrue);
       expect(updated.progressPercent, equals(60));
     });
+
+    testWidgets('ModulesListScreen langsung memperbarui progres kartu (0% -> 60%) saat modul dibaca offline', (tester) async {
+      _setPhoneViewport(tester);
+      final provider = await _readyAppProvider(tester);
+      final firstMod = provider.modules.first;
+      expect(firstMod.progressPercent, equals(0));
+
+      await tester.pumpWidget(
+        ChangeNotifierProvider<AppProvider>.value(
+          value: provider,
+          child: const MaterialApp(home: ModulesListScreen()),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 500));
+
+      expect(find.text('0%'), findsWidgets);
+      expect(find.text('Mulai belajar'), findsWidgets);
+
+      // Simulasikan pengguna membaca 3 slide pilar secara offline lalu kembali ke daftar modul
+      await tester.runAsync(() async {
+        await provider.updatePillarsProgress(
+          firstMod.id,
+          const ['history', 'character', 'gallery'],
+        );
+      });
+      await tester.pump();
+
+      expect(find.text('60%'), findsOneWidget);
+      expect(find.text('Lanjut belajar'), findsOneWidget);
+    });
   });
 }

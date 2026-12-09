@@ -76,13 +76,16 @@ class _ModuleLoadMoreSectionState extends State<ModuleLoadMoreSection> {
   void didUpdateWidget(covariant ModuleLoadMoreSection oldWidget) {
     super.didUpdateWidget(oldWidget);
 
-    // Jika data modul sumber berubah (misal filter/search berubah), update controller
-    if (!_listEquals(widget.allModules, oldWidget.allModules)) {
+    // Jika susunan ID modul berubah (misal filter/search berubah), reset batch tampilan.
+    // Jika ID sama namun progres/skor berubah, perbarui in-place tanpa mereset scroll batch.
+    if (!_sameModuleIds(widget.allModules, oldWidget.allModules)) {
       _animatedModuleIds.clear();
       _controller.setSource(widget.allModules);
       for (final m in _controller.displayedItems) {
         _animatedModuleIds.add(m.id);
       }
+    } else if (!_sameModuleStates(widget.allModules, oldWidget.allModules)) {
+      _controller.updateSource(widget.allModules, notify: false);
     }
 
     // Jika scroll controller berganti, pindahkan listener
@@ -100,10 +103,34 @@ class _ModuleLoadMoreSectionState extends State<ModuleLoadMoreSection> {
     super.dispose();
   }
 
-  bool _listEquals(List<ModuleModel> a, List<ModuleModel> b) {
+  bool _sameModuleIds(List<ModuleModel> a, List<ModuleModel> b) {
     if (a.length != b.length) return false;
     for (int i = 0; i < a.length; i++) {
       if (a[i].id != b[i].id) return false;
+    }
+    return true;
+  }
+
+  bool _sameModuleStates(List<ModuleModel> a, List<ModuleModel> b) {
+    if (a.length != b.length) return false;
+    for (int i = 0; i < a.length; i++) {
+      final m1 = a[i];
+      final m2 = b[i];
+      if (m1.id != m2.id ||
+          m1.progressPercent != m2.progressPercent ||
+          m1.historyDone != m2.historyDone ||
+          m1.characterDone != m2.characterDone ||
+          m1.galleryDone != m2.galleryDone ||
+          m1.quizDone != m2.quizDone ||
+          m1.practiceDone != m2.practiceDone ||
+          m1.quizScore != m2.quizScore ||
+          m1.practiceScore != m2.practiceScore ||
+          m1.title != m2.title ||
+          m1.description != m2.description ||
+          m1.coverImage != m2.coverImage ||
+          m1.orderNo != m2.orderNo) {
+        return false;
+      }
     }
     return true;
   }
