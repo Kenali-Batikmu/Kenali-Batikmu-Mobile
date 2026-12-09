@@ -76,14 +76,10 @@ class KenaliBatikmuApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final provider = context.watch<AppProvider>();
-
     return MaterialApp(
       title: 'Kenali Batikmu',
       debugShowCheckedModeBanner: false,
       theme: AppTheme.lightTheme,
-      darkTheme: AppTheme.darkTheme,
-      themeMode: provider.isDarkMode ? ThemeMode.dark : ThemeMode.light,
       builder: (context, child) {
         if (child == null) return const SizedBox.shrink();
         return KbConnectivityOverlay(child: child);

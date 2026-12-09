@@ -207,7 +207,9 @@ class AppTheme {
       );
 
   // === THEMEDATA LIGHT ===
-  static ThemeData get lightTheme {
+  static final ThemeData lightTheme = _buildLightTheme();
+
+  static ThemeData _buildLightTheme() {
     return ThemeData(
       useMaterial3: true,
       brightness: Brightness.light,
@@ -274,76 +276,6 @@ class AppTheme {
           borderSide: const BorderSide(color: error),
         ),
         hintStyle: plusJakartaSans(color: textMuted, fontSize: 13),
-      ),
-    );
-  }
-
-  // === THEMEDATA DARK ===
-  static ThemeData get darkTheme {
-    return ThemeData(
-      useMaterial3: true,
-      brightness: Brightness.dark,
-      scaffoldBackgroundColor: darkBackground,
-      primaryColor: primary,
-      colorScheme: const ColorScheme.dark(
-        primary: secondary,
-        secondary: primary,
-        tertiary: tertiaryLight,
-        surface: darkSurface,
-        error: error,
-        onPrimary: darkBackground,
-        onSecondary: Colors.white,
-        onSurface: Colors.white,
-        onError: Colors.white,
-      ),
-      textTheme: TextTheme(
-        headlineLarge: notoSerif(fontSize: 28, fontWeight: FontWeight.bold, color: Colors.white),
-        headlineMedium: notoSerif(fontSize: 22, fontWeight: FontWeight.bold, color: Colors.white),
-        headlineSmall: notoSerif(fontSize: 18, fontWeight: FontWeight.w700, color: Colors.white),
-        titleLarge: notoSerif(fontSize: 16, fontWeight: FontWeight.w600, color: Colors.white),
-        titleMedium: plusJakartaSans(fontSize: 15, fontWeight: FontWeight.w600, color: Colors.white),
-        titleSmall: plusJakartaSans(fontSize: 13, fontWeight: FontWeight.w600, color: Colors.white70),
-        bodyLarge: plusJakartaSans(fontSize: 15, fontWeight: FontWeight.w400, color: Colors.white),
-        bodyMedium: plusJakartaSans(fontSize: 13, fontWeight: FontWeight.w400, color: Colors.white70),
-        bodySmall: plusJakartaSans(fontSize: 11, fontWeight: FontWeight.w400, color: Colors.white54),
-        labelLarge: plusJakartaSans(fontSize: 14, fontWeight: FontWeight.w600, color: Colors.white),
-        labelMedium: plusJakartaSans(fontSize: 12, fontWeight: FontWeight.w500, color: Colors.white70),
-        labelSmall: plusJakartaSans(fontSize: 10, fontWeight: FontWeight.w500, color: Colors.white54),
-      ),
-      cardTheme: CardThemeData(
-        color: darkSurface,
-        elevation: 0,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(20),
-          side: const BorderSide(color: darkBorder, width: 1),
-        ),
-      ),
-      elevatedButtonTheme: ElevatedButtonThemeData(
-        style: ElevatedButton.styleFrom(
-          backgroundColor: primary,
-          foregroundColor: Colors.white,
-          elevation: 0,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-          textStyle: plusJakartaSans(fontSize: 14, fontWeight: FontWeight.w600, color: Colors.white),
-        ),
-      ),
-      inputDecorationTheme: InputDecorationTheme(
-        filled: true,
-        fillColor: darkSurface,
-        contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-        border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(12),
-          borderSide: const BorderSide(color: darkBorder),
-        ),
-        enabledBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(12),
-          borderSide: const BorderSide(color: darkBorder),
-        ),
-        focusedBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(12),
-          borderSide: const BorderSide(color: secondary, width: 1.5),
-        ),
-        hintStyle: plusJakartaSans(color: Colors.white38, fontSize: 13),
       ),
     );
   }
