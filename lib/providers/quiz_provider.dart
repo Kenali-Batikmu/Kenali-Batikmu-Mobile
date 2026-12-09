@@ -149,6 +149,80 @@ class QuizProvider with ChangeNotifier {
     }
   }
 
+  /// Menentukan apakah nilai praktikum tersimpan termasuk kategori "Belum Sesuai"
+  /// (pernah mencoba dengan skor >= KKM tetapi statusnya belum lulus / bukan target modul).
+  static bool isWrongTargetPracticeScore({
+    required bool hasExistingAttempt,
+    required bool existingPassed,
+    required int? existingScore,
+    int passingScore = 70,
+  }) {
+    final threshold = passingScore > 0 ? passingScore : 70;
+    return hasExistingAttempt &&
+        !existingPassed &&
+        existingScore != null &&
+        existingScore >= threshold;
+  }
+
+  /// Menentukan apakah hasil praktikum baru boleh menggantikan hasil tersimpan sebelumnya.
+  /// Mengikuti prinsip Best Score Retention + izin replace untuk data lama "Belum Sesuai":
+  /// 1. Belum pernah ada percobaan -> simpan.
+  /// 2. Data lama berstatus "Belum Sesuai" -> boleh langsung di-replace meski skor baru < KKM.
+  /// 3. Lulus selalu mengalahkan belum lulus.
+  /// 4. Belum lulus tidak pernah menimpa yang sudah lulus.
+  /// 5. Dengan status lulus yang sama, hanya simpan jika skor baru lebih tinggi (`>`).
+  static bool shouldReplacePracticeResult({
+    required int newScore,
+    required bool newPassed,
+    required int? existingScore,
+    required bool existingPassed,
+    required bool hasExistingAttempt,
+    int passingScore = 70,
+  }) {
+    if (!hasExistingAttempt) return true;
+    if (isWrongTargetPracticeScore(
+      hasExistingAttempt: hasExistingAttempt,
+      existingPassed: existingPassed,
+      existingScore: existingScore,
+      passingScore: passingScore,
+    )) {
+      return true;
+    }
+    if (newPassed && !existingPassed) return true;
+    if (!newPassed && existingPassed) return false;
+    return newScore > (existingScore ?? 0);
+  }
+
+  /// Varian praktis untuk memeriksa retensi skor praktikum langsung dari [module] dan [existingAttempt].
+  static bool shouldReplacePracticeResultForState({
+    required int newScore,
+    required bool newPassed,
+    required ModuleModel? module,
+    required ScanHistoryModel? existingAttempt,
+    int passingScore = 70,
+  }) {
+    final int? existingScore =
+        module?.practiceScore ??
+        (existingAttempt != null
+            ? (existingAttempt.score * 100).round()
+            : null);
+    final bool existingPassed =
+        (module?.practiceDone ?? false) || (existingAttempt?.passed ?? false);
+    final bool hasExisting =
+        (module?.practiceDone ?? false) ||
+        module?.practiceScore != null ||
+        existingAttempt != null;
+
+    return shouldReplacePracticeResult(
+      newScore: newScore,
+      newPassed: newPassed,
+      existingScore: existingScore,
+      existingPassed: existingPassed,
+      hasExistingAttempt: hasExisting,
+      passingScore: module?.passingScore ?? passingScore,
+    );
+  }
+
   /// Simpan hasil evaluasi praktikum AI membatik (1 rekaman per modul)
   Future<void> savePracticeResult({
     required int moduleId,
@@ -161,6 +235,18 @@ class QuizProvider with ChangeNotifier {
   }) async {
     final int intScore = (fitScore > 1.0 ? fitScore : fitScore * 100).round().clamp(0, 100);
     final double normalizedScore = intScore / 100.0;
+
+    final existingAttempt = _scanHistories
+        .where((s) => s.moduleId == moduleId && s.scanType == 'kuismu')
+        .firstOrNull;
+    if (!shouldReplacePracticeResultForState(
+      newScore: intScore,
+      newPassed: passed,
+      module: module,
+      existingAttempt: existingAttempt,
+    )) {
+      return;
+    }
 
     try {
       final prefs = await SharedPreferences.getInstance();

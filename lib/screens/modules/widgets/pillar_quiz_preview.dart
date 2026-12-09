@@ -8,6 +8,7 @@ import '../../../core/services/quiz_audio_service.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../models/app_models.dart';
 import '../../../providers/app_provider.dart';
+import '../../../providers/quiz_provider.dart';
 import '../../../widgets/leaf_decor.dart';
 import '../theory_quiz_screen.dart';
 import '../practice_quiz_screen.dart';
@@ -685,13 +686,16 @@ class _PillarQuizPreviewState extends State<PillarQuizPreview>
                   (latestAttempt != null
                       ? (latestAttempt.score * 100).round()
                       : null);
-              // Nilai >= passingScore (70) dinyatakan Lulus.
-              final bool isPassed =
-                  (practiceScore != null &&
-                      practiceScore >= module.passingScore) ||
-                  (practiceScore == null &&
-                      ((latestAttempt?.passed ?? false) ||
-                          module.practiceDone));
+              // Status kelulusan mengikuti flag passed aktual agar motif salah target tidak terbaca Lulus.
+              final bool isPassed = latestAttempt != null
+                  ? latestAttempt.passed
+                  : module.practiceDone;
+              final bool isWrongTargetAttempt = QuizProvider.isWrongTargetPracticeScore(
+                hasExistingAttempt: hasAttempted,
+                existingPassed: isPassed,
+                existingScore: practiceScore,
+                passingScore: module.passingScore,
+              );
 
               return Stack(
                 clipBehavior: Clip.none,
@@ -819,14 +823,20 @@ class _PillarQuizPreviewState extends State<PillarQuizPreview>
                                                   : const Color(0xFFF57C00),
                                             ),
                                             const SizedBox(width: 4),
-                                            Text(
-                                              'Nilai: ${practiceScore ?? 100}%',
-                                              style: AppTheme.satoshi(
-                                                fontSize: 12,
-                                                fontWeight: FontWeight.bold,
-                                                color: isPassed
-                                                    ? const Color(0xFF2E7D32)
-                                                    : const Color(0xFFE65100),
+                                            Flexible(
+                                              child: Text(
+                                                isWrongTargetAttempt
+                                                    ? 'Nilai: $practiceScore% (Belum Sesuai)'
+                                                    : 'Nilai: ${practiceScore ?? 100}%',
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: AppTheme.satoshi(
+                                                  fontSize: 12,
+                                                  fontWeight: FontWeight.bold,
+                                                  color: isPassed
+                                                      ? const Color(0xFF2E7D32)
+                                                      : const Color(0xFFE65100),
+                                                ),
                                               ),
                                             ),
                                           ],

@@ -4,6 +4,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../core/database/database_helper.dart';
 import '../core/services/supabase_service.dart';
 import '../models/app_models.dart';
+import 'quiz_provider.dart';
 
 /// Provider pengelola kurikulum 20 modul belajar, pilar materi, dan progres pembelajaran
 class ModuleProvider with ChangeNotifier {
@@ -259,7 +260,7 @@ class ModuleProvider with ChangeNotifier {
         userEmail: userEmail,
       );
 
-      if (userEmail != null) {
+      if (userEmail != null && SupabaseService.instance.isReady) {
         SupabaseService.instance.syncUserModuleProgress(
           userEmail: userEmail,
           moduleId: moduleId,
@@ -305,11 +306,22 @@ class ModuleProvider with ChangeNotifier {
     }
   }
 
-  /// Memperbarui skor praktikum pada modul in-memory
+  /// Memperbarui skor praktikum pada modul in-memory (dengan Best Score Retention)
   void updateModulePracticeResult(int moduleId, int intScore, bool passed) {
     final index = _modules.indexWhere((m) => m.id == moduleId);
     if (index != -1) {
       final old = _modules[index];
+      final hasExisting = old.practiceDone || old.practiceScore != null;
+      if (!QuizProvider.shouldReplacePracticeResult(
+        newScore: intScore,
+        newPassed: passed,
+        existingScore: old.practiceScore,
+        existingPassed: old.practiceDone,
+        hasExistingAttempt: hasExisting,
+        passingScore: old.passingScore,
+      )) {
+        return;
+      }
       final tempMod = old.copyWith(
         practiceDone: passed,
         practiceScore: intScore,

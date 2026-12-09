@@ -54,12 +54,16 @@ class BatikScanAnalysis {
   /// Pesan khusus praktikum (misal saat motif dikenali namun bukan target).
   final String? practiceFeedback;
 
+  /// Khusus Scan Praktikum: skor kecocokan milik motif target dari Top-5 (0.0 jika tidak masuk Top-5 atau Bukan Batik).
+  final double? targetConfidence;
+
   const BatikScanAnalysis({
     required this.matches,
     required this.category,
     this.isTargetMatched = true,
     this.isPracticePassed = false,
     this.practiceFeedback,
+    this.targetConfidence,
   });
 
   BatikClassificationResult? get top1 => matches.isNotEmpty ? matches.first : null;
@@ -254,7 +258,7 @@ class BatikClassifierService {
   }
 
   /// Memeriksa apakah hasil [result] cocok dengan motif target modul praktikum.
-  bool _matchesTargetMotif(
+  static bool matchesTargetMotif(
     BatikClassificationResult result, {
     required int targetMotifId,
     required String targetMotifSlug,
@@ -276,6 +280,29 @@ class BatikClassifierService {
         rShort == targetShort ||
         (cleanTitle.isNotEmpty && cleanTitle.contains(rName)) ||
         (cleanTitle.isNotEmpty && cleanTitle.contains(rShort));
+  }
+
+  /// Mengambil skor milik motif target dari daftar Top-5 ([matches]).
+  /// Jika kategori Bukan Batik atau motif target tidak ada di Top-5, mengembalikan 0.0.
+  static double resolveTargetConfidenceInMatches(
+    List<BatikClassificationResult> matches, {
+    required ScanResultCategory category,
+    required int targetMotifId,
+    required String targetMotifSlug,
+    String? targetModuleTitle,
+  }) {
+    if (category == ScanResultCategory.notBatik) return 0.0;
+    for (final item in matches) {
+      if (matchesTargetMotif(
+        item,
+        targetMotifId: targetMotifId,
+        targetMotifSlug: targetMotifSlug,
+        targetModuleTitle: targetModuleTitle,
+      )) {
+        return item.confidence;
+      }
+    }
+    return 0.0;
   }
 
   /// Menjalankan ekstraksi embedding + cosine similarity + pemetaan linear pada raw bytes.
@@ -393,6 +420,13 @@ class BatikClassifierService {
 
     final top1 = base.top1!;
     final category = base.category;
+    final targetScore = resolveTargetConfidenceInMatches(
+      base.matches,
+      category: category,
+      targetMotifId: targetMotifId,
+      targetMotifSlug: targetMotifSlug,
+      targetModuleTitle: targetModuleTitle,
+    );
 
     if (category == ScanResultCategory.notBatik ||
         category == ScanResultCategory.uncertain) {
@@ -401,10 +435,11 @@ class BatikClassifierService {
         category: category,
         isTargetMatched: false,
         isPracticePassed: false,
+        targetConfidence: targetScore,
       );
     }
 
-    final targetMatched = _matchesTargetMotif(
+    final targetMatched = matchesTargetMotif(
       top1,
       targetMotifId: targetMotifId,
       targetMotifSlug: targetMotifSlug,
@@ -418,6 +453,7 @@ class BatikClassifierService {
         isTargetMatched: false,
         isPracticePassed: false,
         practiceFeedback: ScanThresholdsConfig.messagePracticeWrongTarget,
+        targetConfidence: targetScore,
       );
     }
 
@@ -429,6 +465,7 @@ class BatikClassifierService {
       category: category,
       isTargetMatched: true,
       isPracticePassed: passed,
+      targetConfidence: targetScore,
     );
   }
 
