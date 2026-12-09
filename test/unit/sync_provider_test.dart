@@ -1,5 +1,6 @@
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:batikmu/core/config/env_config.dart';
 import 'package:batikmu/core/database/database_helper.dart';
 import 'package:batikmu/models/app_models.dart';
@@ -165,6 +166,97 @@ void main() {
       expect(countAfterOffline, equals(countAfterRedundantOnline));
       expect(countAfterReconnect, equals(countAfterOffline + 1));
       expect(countAfterDispose, equals(countAfterReconnect));
+    });
+
+    test('[Smart Master Sync QC] cooldown 24 jam dan fingerprint SHA-256 mencegah sync & write berulang', () async {
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove(SyncProvider.masterSyncLastAtKey);
+      await prefs.remove(SyncProvider.masterSyncFingerprintKey);
+
+      final existingModules = await DatabaseHelper.instance.getAllModules();
+      final mod1 = existingModules.firstWhere((m) => m.id == 1);
+
+      final sampleMotifs = [
+        {
+          'id': 1,
+          'name': 'Batik Betawi',
+          'slug': 'batik-betawi',
+          'origin_region': 'DKI Jakarta',
+          'short_description': 'Deskripsi Betawi',
+          'thumbnail_url': 'assets/images/batik/betawi_cover.webp',
+          'ml_class_index': 0,
+        },
+      ];
+      final sampleModules = [
+        {
+          'id': 1,
+          'motif_id': 1,
+          'title': mod1.title,
+          'description': mod1.description,
+          'cover_image': mod1.coverImage ?? 'assets/images/batik/betawi_cover.webp',
+          'video_url': mod1.content?.sejarahDanFilosofi.youtubeUrl ?? '',
+          'passing_score': mod1.passingScore,
+          'order_no': mod1.orderNo,
+        },
+      ];
+
+      // 1. Fingerprint kanonis harus stabil walau urutan key Map berbeda
+      final fp1 = SyncProvider.computeMasterDataFingerprint(
+        motifs: sampleMotifs,
+        modules: sampleModules,
+        contents: const [],
+        gallery: const [],
+        questions: [
+          {'id': 1, 'module_id': 1, 'question': 'Q1', 'correct_option': 'A'},
+        ],
+      );
+      final fp2 = SyncProvider.computeMasterDataFingerprint(
+        motifs: sampleMotifs,
+        modules: sampleModules,
+        contents: const [],
+        gallery: const [],
+        questions: [
+          {'correct_option': 'A', 'question': 'Q1', 'module_id': 1, 'id': 1},
+        ],
+      );
+      expect(fp1, equals(fp2));
+
+      // 2. Belum pernah sync -> tidak skip
+      expect(await syncProvider.shouldSkipMasterSync(), isFalse);
+
+      // 3. Apply payload pertama -> berubah -> callback dipanggil & simpan fingerprint
+      int callbackCount = 0;
+      final appliedFirst = await syncProvider.applyMasterDataPayloadsIfChanged(
+        cloudMotifs: sampleMotifs,
+        cloudModules: sampleModules,
+        cloudContents: const [],
+        cloudGallery: const [],
+        cloudQuestions: const [],
+        onMasterDataUpdated: (_, _) => callbackCount++,
+        userId: 1,
+        userEmail: 'sekar@batikmu.id',
+      );
+      expect(appliedFirst, isTrue);
+      expect(callbackCount, equals(1));
+
+      // 4. Startup dalam masa jeda < 24 jam -> wajib skip; force=true -> tetap cek
+      expect(await syncProvider.shouldSkipMasterSync(force: false), isTrue);
+      expect(await syncProvider.shouldSkipMasterSync(force: true), isFalse);
+
+      // 5. Payload identik saat pull-to-refresh -> fingerprint cocok -> skip write SQLite & callback
+      final appliedSecond = await syncProvider.applyMasterDataPayloadsIfChanged(
+        cloudMotifs: sampleMotifs,
+        cloudModules: sampleModules,
+        cloudContents: const [],
+        cloudGallery: const [],
+        cloudQuestions: const [],
+        onMasterDataUpdated: (_, _) => callbackCount++,
+        userId: 1,
+        userEmail: 'sekar@batikmu.id',
+      );
+      expect(appliedSecond, isFalse);
+      expect(callbackCount, equals(1));
     });
   });
 }

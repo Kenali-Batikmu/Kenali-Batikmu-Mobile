@@ -14,6 +14,7 @@ import 'providers/theme_provider.dart';
 import 'screens/auth/login_screen.dart';
 import 'screens/dashboard/main_navigation_screen.dart';
 import 'screens/onboarding/onboarding_screen.dart';
+import 'widgets/kb_connectivity_banner.dart';
 
 void main() async {
   final widgetsBinding = WidgetsFlutterBinding.ensureInitialized();
@@ -22,9 +23,11 @@ void main() async {
   // Muat konfigurasi kredensial dari .env (tidak di-commit ke Git)
   await EnvConfig.load();
 
-  // Inisialisasi Cloud Supabase (jika kredensial dikonfigurasi)
+  // Inisialisasi Cloud Supabase dengan batas waktu singkat agar splash tidak tertahan jaringan
   try {
-    await SupabaseService.instance.initialize();
+    await SupabaseService.instance.initialize().timeout(
+      const Duration(seconds: 2),
+    );
   } catch (e) {
     debugPrint('Supabase bootstrap info: $e');
   }
@@ -85,6 +88,10 @@ class KenaliBatikmuApp extends StatelessWidget {
       theme: AppTheme.lightTheme,
       darkTheme: AppTheme.darkTheme,
       themeMode: provider.isDarkMode ? ThemeMode.dark : ThemeMode.light,
+      builder: (context, child) {
+        if (child == null) return const SizedBox.shrink();
+        return KbConnectivityOverlay(child: child);
+      },
       home: initialScreen,
     );
   }

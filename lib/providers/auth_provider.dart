@@ -426,6 +426,7 @@ class AuthProvider with ChangeNotifier {
       await prefs.setBool('is_logged_in', false);
       await prefs.remove('logged_user_email');
     } catch (_) {}
+    SupabaseService.instance.clearUserIdCache();
     _currentUser = null;
     notifyListeners();
   }

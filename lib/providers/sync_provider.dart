@@ -1,33 +1,97 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math';
 import 'package:connectivity_plus/connectivity_plus.dart';
+import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import '../core/database/database_helper.dart';
 import '../core/services/supabase_service.dart';
 import '../models/app_models.dart';
 
 /// Provider pengelola sinkronisasi data awan (Supabase), antrean offline, dan pendengar koneksi jaringan
 class SyncProvider with ChangeNotifier {
+  static const String masterSyncLastAtKey = 'master_sync_last_at_ms';
+  static const String masterSyncFingerprintKey = 'master_sync_fingerprint';
+  static const Duration defaultMasterSyncCooldown = Duration(hours: 24);
   StreamSubscription<List<ConnectivityResult>>? _connectivitySub;
   bool _wasOffline = false;
+  bool _isOffline = false;
+  bool _hasInitializedConnectivity = false;
+  bool _lastTransitionWasReconnect = false;
+  int _connectivityTransitionCount = 0;
+
+  bool get isOffline => _isOffline;
+  bool get hasInitializedConnectivity => _hasInitializedConnectivity;
+  bool get lastTransitionWasReconnect => _lastTransitionWasReconnect;
+  int get connectivityTransitionCount => _connectivityTransitionCount;
+
+  static bool _resultsAreOffline(List<ConnectivityResult> results) {
+    return results.isEmpty || results.every((r) => r == ConnectivityResult.none);
+  }
+
+  /// Memeriksa status koneksi jaringan secara langsung (berguna saat pull-to-refresh).
+  Future<bool> checkIsOnlineNow() async {
+    try {
+      final results = await Connectivity().checkConnectivity();
+      final offline = _resultsAreOffline(results);
+      final changed = offline != _isOffline || !_hasInitializedConnectivity;
+      _hasInitializedConnectivity = true;
+      if (_isOffline && !offline) {
+        _lastTransitionWasReconnect = true;
+        _connectivityTransitionCount++;
+      } else if (!_isOffline && offline) {
+        _lastTransitionWasReconnect = false;
+        _connectivityTransitionCount++;
+      }
+      _isOffline = offline;
+      _wasOffline = offline;
+      if (changed) notifyListeners();
+      return !offline;
+    } catch (_) {
+      return !_isOffline;
+    }
+  }
 
   void setupConnectivityListener(Future<void> Function() onReconnect) {
     _connectivitySub?.cancel();
 
     // Inisialisasi status konektivitas saat awal aplikasi berjalan
     Connectivity().checkConnectivity().then((results) {
-      _wasOffline = results.every((r) => r == ConnectivityResult.none);
+      final offline = _resultsAreOffline(results);
+      _wasOffline = offline;
+      _isOffline = offline;
+      _hasInitializedConnectivity = true;
+      if (offline) {
+        _lastTransitionWasReconnect = false;
+        _connectivityTransitionCount++;
+      }
       debugPrint('SyncProvider initial state: offline=$_wasOffline');
+      notifyListeners();
     }).catchError((_) {});
 
     _connectivitySub = Connectivity().onConnectivityChanged.listen((results) async {
-      final isOffline = results.every((r) => r == ConnectivityResult.none);
+      final isOffline = _resultsAreOffline(results);
+      final changed = isOffline != _isOffline || !_hasInitializedConnectivity;
+      _hasInitializedConnectivity = true;
+      _isOffline = isOffline;
       debugPrint('SyncProvider: Perubahan status jaringan (isOffline=$isOffline, wasOffline=$_wasOffline)');
-      if ((_wasOffline || isOffline == false) && !isOffline) {
+
+      if (_wasOffline && !isOffline) {
+        _wasOffline = false;
+        _lastTransitionWasReconnect = true;
+        _connectivityTransitionCount++;
+        notifyListeners();
         debugPrint('SyncProvider: Sinyal internet aktif kembali, memicu background sync antrean offline...');
         await onReconnect();
+      } else {
+        if (!_wasOffline && isOffline) {
+          _lastTransitionWasReconnect = false;
+          _connectivityTransitionCount++;
+        }
+        _wasOffline = isOffline;
+        if (changed) notifyListeners();
       }
-      _wasOffline = isOffline;
     });
   }
 
@@ -36,47 +100,182 @@ class SyncProvider with ChangeNotifier {
     _connectivitySub = null;
   }
 
-  /// Sinkronkan master data (motif dan modul) dari Cloud Supabase ke SQLite lokal
-  Future<bool> syncMasterDataFromCloud({
+  /// Menghasilkan fingerprint SHA-256 kanonis dari seluruh payload master Supabase
+  /// untuk mendeteksi ada atau tidaknya pembaruan konten secara akurat.
+  static String computeMasterDataFingerprint({
+    required List<Map<String, dynamic>> motifs,
+    required List<Map<String, dynamic>> modules,
+    required List<Map<String, dynamic>> contents,
+    required List<Map<String, dynamic>> gallery,
+    required List<Map<String, dynamic>> questions,
+  }) {
+    Object? normalizeValue(Object? value) {
+      if (value is Map) {
+        final sortedKeys = value.keys.map((k) => k.toString()).toList()..sort();
+        return {
+          for (final k in sortedKeys) k: normalizeValue(value[k]),
+        };
+      }
+      if (value is List) {
+        return value.map(normalizeValue).toList();
+      }
+      return value;
+    }
+
+    List<Map<String, dynamic>> normalizeTable(List<Map<String, dynamic>> rows) {
+      final copy = rows
+          .map((r) => Map<String, dynamic>.from(normalizeValue(r) as Map))
+          .toList();
+      copy.sort((a, b) {
+        final idA = a['id'];
+        final idB = b['id'];
+        if (idA is num && idB is num) return idA.compareTo(idB);
+        return (idA?.toString() ?? '').compareTo(idB?.toString() ?? '');
+      });
+      return copy;
+    }
+
+    final payload = {
+      'motifs': normalizeTable(motifs),
+      'modules': normalizeTable(modules),
+      'contents': normalizeTable(contents),
+      'gallery': normalizeTable(gallery),
+      'questions': normalizeTable(questions),
+    };
+    return sha256.convert(utf8.encode(jsonEncode(payload))).toString();
+  }
+
+  /// Mengecek apakah master sync otomatis masih berada di dalam masa jeda (cooldown).
+  @visibleForTesting
+  Future<bool> shouldSkipMasterSync({
+    bool force = false,
+    Duration cooldown = defaultMasterSyncCooldown,
+  }) async {
+    if (force) return false;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final lastAtMs = prefs.getInt(masterSyncLastAtKey);
+      final fingerprint = prefs.getString(masterSyncFingerprintKey) ?? '';
+      if (lastAtMs == null || fingerprint.isEmpty) return false;
+      final elapsed = DateTime.now().millisecondsSinceEpoch - lastAtMs;
+      return elapsed >= 0 && elapsed < cooldown.inMilliseconds;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Menerapkan payload master dari Supabase ke SQLite hanya jika fingerprint berubah.
+  @visibleForTesting
+  Future<bool> applyMasterDataPayloadsIfChanged({
+    required List<Map<String, dynamic>> cloudMotifs,
+    required List<Map<String, dynamic>> cloudModules,
+    required List<Map<String, dynamic>> cloudContents,
+    required List<Map<String, dynamic>> cloudGallery,
+    required List<Map<String, dynamic>> cloudQuestions,
     required Function(List<BatikMotifModel> motifs, List<ModuleModel> modules) onMasterDataUpdated,
     int? userId,
     String? userEmail,
   }) async {
+    if (cloudMotifs.isEmpty &&
+        cloudModules.isEmpty &&
+        cloudContents.isEmpty &&
+        cloudGallery.isEmpty &&
+        cloudQuestions.isEmpty) {
+      return false;
+    }
+
+    final newFingerprint = computeMasterDataFingerprint(
+      motifs: cloudMotifs,
+      modules: cloudModules,
+      contents: cloudContents,
+      gallery: cloudGallery,
+      questions: cloudQuestions,
+    );
+
+    final prefs = await SharedPreferences.getInstance();
+    final previousFingerprint = prefs.getString(masterSyncFingerprintKey);
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+
+    if (previousFingerprint != null && previousFingerprint == newFingerprint) {
+      await prefs.setInt(masterSyncLastAtKey, nowMs);
+      debugPrint(
+        'SyncProvider: Master data Supabase tidak berubah (fingerprint cocok), lewati penulisan SQLite.',
+      );
+      return false;
+    }
+
+    if (cloudMotifs.isNotEmpty) {
+      await DatabaseHelper.instance.upsertMotifs(cloudMotifs);
+    }
+    if (cloudModules.isNotEmpty) {
+      await DatabaseHelper.instance.upsertModules(cloudModules);
+    }
+    if (cloudContents.isNotEmpty) {
+      await DatabaseHelper.instance.moduleDao.upsertModuleContents(cloudContents);
+    }
+    if (cloudGallery.isNotEmpty) {
+      await DatabaseHelper.instance.moduleDao.upsertModuleGalleryImages(cloudGallery);
+    }
+    if (cloudQuestions.isNotEmpty) {
+      await DatabaseHelper.instance.quizDao.upsertQuizQuestions(cloudQuestions);
+    }
+
+    await prefs.setString(masterSyncFingerprintKey, newFingerprint);
+    await prefs.setInt(masterSyncLastAtKey, nowMs);
+
+    final updatedMotifs = await DatabaseHelper.instance.getAllMotifs();
+    final updatedModules = await DatabaseHelper.instance.getAllModules(
+      userId: userId,
+      userEmail: userEmail,
+    );
+
+    onMasterDataUpdated(updatedMotifs, updatedModules);
+    debugPrint(
+      'SyncProvider: Berhasil sinkronisasi master data '
+      '(${cloudMotifs.length} motif, ${cloudModules.length} modul, '
+      '${cloudContents.length} materi, ${cloudGallery.length} galeri, '
+      '${cloudQuestions.length} soal)',
+    );
+    return true;
+  }
+
+  /// Sinkronkan master data (motif, modul, materi, galeri, dan soal) dari Cloud Supabase ke SQLite lokal
+  /// dengan guard 2 lapis: jeda cooldown (default 24 jam) dan SHA-256 fingerprint diff.
+  Future<bool> syncMasterDataFromCloud({
+    required Function(List<BatikMotifModel> motifs, List<ModuleModel> modules) onMasterDataUpdated,
+    int? userId,
+    String? userEmail,
+    bool force = false,
+    Duration cooldown = defaultMasterSyncCooldown,
+  }) async {
     if (!SupabaseService.instance.isReady) return false;
     try {
-      final cloudMotifs = await SupabaseService.instance.fetchMotifs();
-      if (cloudMotifs.isNotEmpty) {
-        await DatabaseHelper.instance.upsertMotifs(cloudMotifs);
+      if (await shouldSkipMasterSync(force: force, cooldown: cooldown)) {
+        debugPrint(
+          'SyncProvider: Lewati master sync (masih dalam masa jeda ${cooldown.inHours} jam).',
+        );
+        return false;
       }
 
-      final cloudModules = await SupabaseService.instance.fetchModules();
-      if (cloudModules.isNotEmpty) {
-        await DatabaseHelper.instance.upsertModules(cloudModules);
-      }
+      // Tarik 5 tabel master secara paralel agar hemat latensi jaringan saat pengecekan delta
+      final results = await Future.wait([
+        SupabaseService.instance.fetchMotifs(),
+        SupabaseService.instance.fetchModules(),
+        SupabaseService.instance.fetchModuleContents(),
+        SupabaseService.instance.fetchModuleGalleryImages(),
+        SupabaseService.instance.fetchAllQuizQuestions(),
+      ]);
 
-      final cloudContents = await SupabaseService.instance.fetchModuleContents();
-      if (cloudContents.isNotEmpty) {
-        await DatabaseHelper.instance.moduleDao.upsertModuleContents(cloudContents);
-      }
-
-      final cloudGallery = await SupabaseService.instance.fetchModuleGalleryImages();
-      if (cloudGallery.isNotEmpty) {
-        await DatabaseHelper.instance.moduleDao.upsertModuleGalleryImages(cloudGallery);
-      }
-
-      final updatedMotifs = await DatabaseHelper.instance.getAllMotifs();
-      final updatedModules = await DatabaseHelper.instance.getAllModules(
+      return await applyMasterDataPayloadsIfChanged(
+        cloudMotifs: results[0],
+        cloudModules: results[1],
+        cloudContents: results[2],
+        cloudGallery: results[3],
+        cloudQuestions: results[4],
+        onMasterDataUpdated: onMasterDataUpdated,
         userId: userId,
         userEmail: userEmail,
       );
-
-      onMasterDataUpdated(updatedMotifs, updatedModules);
-      debugPrint(
-        'SyncProvider: Berhasil sinkronisasi master data '
-        '(${cloudMotifs.length} motif, ${cloudModules.length} modul, '
-        '${cloudContents.length} materi, ${cloudGallery.length} galeri)',
-      );
-      return true;
     } catch (e) {
       debugPrint('SyncProvider syncMasterDataFromCloud error: $e');
       return false;
@@ -136,6 +335,7 @@ class SyncProvider with ChangeNotifier {
 
           await DatabaseHelper.instance.upsertUserModuleProgress(
             userId: userId,
+            userEmail: userEmail,
             moduleId: mId,
             progressPercent: percent,
             historyDone: h,
@@ -163,6 +363,7 @@ class SyncProvider with ChangeNotifier {
 
           await DatabaseHelper.instance.savePracticeAttempt(
             userId: userId,
+            userEmail: userEmail,
             moduleId: mId,
             confidence: conf,
             passed: passed,
@@ -246,7 +447,11 @@ class SyncProvider with ChangeNotifier {
         );
         if (success) {
           final progressUserId = p['user_id'] as int? ?? userId;
-          await DatabaseHelper.instance.markUserModuleProgressSynced(progressUserId, p['module_id'] as int);
+          await DatabaseHelper.instance.markUserModuleProgressSynced(
+            progressUserId,
+            p['module_id'] as int,
+            userEmail: userEmail,
+          );
           syncedCount++;
         }
       }

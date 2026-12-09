@@ -6,6 +6,7 @@ import 'package:provider/provider.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/tour/app_tour.dart';
 import '../../providers/app_provider.dart';
+import '../../widgets/kb_elastic_refresh.dart';
 import '../../widgets/kb_header_bar.dart';
 import '../../widgets/kb_module_card.dart';
 import '../modules/module_detail_screen.dart';
@@ -537,13 +538,19 @@ class _DashboardScreenState extends State<DashboardScreen> {
       backgroundColor: bgColor,
       body: Stack(
         children: [
-          // ── Konten scrollable ──
+          // ── Konten scrollable dengan elastic pull-to-refresh ──
           MediaQuery.removePadding(
             context: context,
             removeTop: true,
-            child: SingleChildScrollView(
-              controller: _scrollController,
-              padding: const EdgeInsets.only(bottom: 120),
+            child: KbElasticRefresh(
+              topOffset: safeTop + 58,
+              onRefresh: () => KbElasticRefresh.runAppRefresh(context),
+              child: SingleChildScrollView(
+                controller: _scrollController,
+                physics: const BouncingScrollPhysics(
+                  parent: AlwaysScrollableScrollPhysics(),
+                ),
+                padding: const EdgeInsets.only(bottom: 120),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -755,6 +762,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                   ),
                 ],
               ),
+            ),
             ),
           ),
 

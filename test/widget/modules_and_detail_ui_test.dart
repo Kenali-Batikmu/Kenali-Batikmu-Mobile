@@ -159,7 +159,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 500));
 
       expect(tester.takeException(), isNull);
-      expect(find.text('Detail Modul'), findsOneWidget);
+      expect(find.text(modForHeadless.headerTitle), findsOneWidget);
 
       // Geser dari Pilar 1 (Sejarah) ke Pilar 2 (Ciri Khas) -> historyDone = true (20%)
       await tester.drag(find.byType(PageView), const Offset(-500, 0));

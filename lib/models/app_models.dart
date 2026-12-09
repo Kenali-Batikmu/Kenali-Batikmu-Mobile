@@ -1,3 +1,5 @@
+import 'dart:math';
+
 class UserModel {
   final int id;
   final String name;
@@ -357,6 +359,16 @@ class ModuleModel {
     }
     return 'not_started';
   }
+
+  /// Judul ringkas header halaman modul, mis. "Modul Betawi" dari "Batik Betawi".
+  String get headerTitle {
+    final clean = title.replaceAll('\n', ' ').trim();
+    final withoutBatik = clean.replaceFirst(
+      RegExp(r'^batik\s+', caseSensitive: false),
+      '',
+    );
+    return 'Modul ${withoutBatik.isEmpty ? clean : withoutBatik}';
+  }
 }
 
 /// Model Data Progres Modul Pengguna (Sinkronisasi SQLite & Supabase)
@@ -474,6 +486,60 @@ class QuizQuestionModel {
       optionD: map['option_d'] as String,
       correctOption: map['correct_option'] as String,
       explanation: map['explanation'] as String?,
+    );
+  }
+
+  /// Mengacak posisi teks pilihan A/B/C/D secara dinamis dan memetakan ulang
+  /// kunci jawaban benar agar abjad jawaban tidak monoton.
+  QuizQuestionModel withShuffledOptions({
+    Random? random,
+    String? preferredCorrectOption,
+  }) {
+    final rng = random ?? Random();
+    const letters = ['A', 'B', 'C', 'D'];
+    final currentMap = <String, String>{
+      'A': optionA,
+      'B': optionB,
+      'C': optionC,
+      'D': optionD,
+    };
+
+    final normalizedCorrect = correctOption.trim().toUpperCase();
+    final safeCorrectKey = currentMap.containsKey(normalizedCorrect)
+        ? normalizedCorrect
+        : 'A';
+    final correctText = currentMap[safeCorrectKey]!;
+
+    final distractors = <String>[
+      for (final letter in letters)
+        if (letter != safeCorrectKey) currentMap[letter]!,
+    ]..shuffle(rng);
+
+    final targetLetter = (preferredCorrectOption != null &&
+            letters.contains(preferredCorrectOption.toUpperCase()))
+        ? preferredCorrectOption.toUpperCase()
+        : letters[rng.nextInt(letters.length)];
+
+    final nextMap = <String, String>{};
+    int distractorIdx = 0;
+    for (final letter in letters) {
+      if (letter == targetLetter) {
+        nextMap[letter] = correctText;
+      } else {
+        nextMap[letter] = distractors[distractorIdx++];
+      }
+    }
+
+    return QuizQuestionModel(
+      id: id,
+      moduleId: moduleId,
+      question: question,
+      optionA: nextMap['A']!,
+      optionB: nextMap['B']!,
+      optionC: nextMap['C']!,
+      optionD: nextMap['D']!,
+      correctOption: targetLetter,
+      explanation: explanation,
     );
   }
 }

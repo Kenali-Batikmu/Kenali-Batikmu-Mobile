@@ -19,7 +19,7 @@ class PracticeQuizScreen extends StatefulWidget {
   final bool initialShowResult;
   final ScanHistoryModel? historyData;
   final VoidCallback? onClickSound;
-  final VoidCallback? onResultEffect;
+  final void Function(bool passed)? onResultEffect;
   final VoidCallback? onNavigationEffect;
 
   const PracticeQuizScreen({
@@ -277,7 +277,7 @@ class _PracticeQuizScreenState extends State<PracticeQuizScreen>
     void play() {
       if (!mounted) return;
       try {
-        widget.onResultEffect?.call();
+        widget.onResultEffect?.call(_evaluatedPassed);
       } catch (error, stackTrace) {
         debugPrint('Gagal memulai efek hasil praktikum: $error\n$stackTrace');
       }
@@ -713,7 +713,9 @@ class _PracticeQuizScreenState extends State<PracticeQuizScreen>
               ),
             ),
             Text(
-              'Detail Modul - Kuis Praktikum',
+              '${widget.module.headerTitle} - Kuis Praktikum',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
               style: AppTheme.satoshi(
                 fontSize: 16,
                 fontWeight: FontWeight.bold,
@@ -1131,7 +1133,9 @@ class _PracticeQuizScreenState extends State<PracticeQuizScreen>
               ),
             ),
             Text(
-              'Hasil Penilaian Praktikum',
+              '${widget.module.headerTitle} - Hasil Praktikum',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
               style: AppTheme.satoshi(
                 fontSize: 16,
                 fontWeight: FontWeight.bold,

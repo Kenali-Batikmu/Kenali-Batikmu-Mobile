@@ -10,9 +10,22 @@ class SupabaseService {
   SupabaseService._internal();
 
   bool _isInitialized = false;
+  final Map<String, int> _cachedUserIds = {};
   bool get isReady => _isInitialized && SupabaseConfig.isConfigured;
 
   SupabaseClient? get client => isReady ? Supabase.instance.client : null;
+
+  void clearUserIdCache() => _cachedUserIds.clear();
+
+  Future<int?> _resolveUserId(String userEmail) async {
+    final clean = userEmail.trim().toLowerCase();
+    final cached = _cachedUserIds[clean];
+    if (cached != null) return cached;
+    final supaUser = await getUserByEmail(clean);
+    final id = supaUser?['id'] as int?;
+    if (id != null) _cachedUserIds[clean] = id;
+    return id;
+  }
 
   /// Inisialisasi Supabase saat bootstrap aplikasi
   Future<void> initialize() async {
@@ -65,11 +78,15 @@ class SupabaseService {
   Future<Map<String, dynamic>?> getUserByEmail(String email) async {
     if (!isReady || client == null) return null;
     try {
+      final clean = email.trim().toLowerCase();
       final res = await client!
           .from('users')
           .select()
-          .eq('email', email.trim().toLowerCase())
+          .eq('email', clean)
           .maybeSingle();
+      if (res != null && res['id'] is int) {
+        _cachedUserIds[clean] = res['id'] as int;
+      }
       return res;
     } catch (e) {
       debugPrint('Supabase getUserByEmail error: $e');
@@ -300,9 +317,8 @@ class SupabaseService {
   }) async {
     if (!isReady || client == null) return false;
     try {
-      final supaUser = await getUserByEmail(userEmail);
-      if (supaUser == null) return false;
-      final userId = supaUser['id'] as int;
+      final userId = await _resolveUserId(userEmail);
+      if (userId == null) return false;
 
       await client!.from('quiz_attempts').insert({
         'user_id': userId,
@@ -329,9 +345,8 @@ class SupabaseService {
   }) async {
     if (!isReady || client == null) return false;
     try {
-      final supaUser = await getUserByEmail(userEmail);
-      if (supaUser == null) return false;
-      final userId = supaUser['id'] as int;
+      final userId = await _resolveUserId(userEmail);
+      if (userId == null) return false;
 
       // Hapus scan praktikum lama untuk modul ini di Supabase agar hemat storage (1 per modul)
       try {
@@ -381,9 +396,8 @@ class SupabaseService {
   }) async {
     if (!isReady || client == null) return false;
     try {
-      final supaUser = await getUserByEmail(userEmail);
-      if (supaUser == null) return false;
-      final userId = supaUser['id'] as int;
+      final userId = await _resolveUserId(userEmail);
+      if (userId == null) return false;
       final now = DateTime.now().toIso8601String();
       final status = progressPercent >= 100
           ? 'completed'
@@ -421,9 +435,8 @@ class SupabaseService {
   Future<List<Map<String, dynamic>>> fetchUserModuleProgress(String userEmail) async {
     if (!isReady || client == null) return [];
     try {
-      final supaUser = await getUserByEmail(userEmail);
-      if (supaUser == null) return [];
-      final userId = supaUser['id'] as int;
+      final userId = await _resolveUserId(userEmail);
+      if (userId == null) return [];
 
       final res = await client!
           .from('user_module_progress')
@@ -441,9 +454,8 @@ class SupabaseService {
   Future<List<Map<String, dynamic>>> fetchQuizAttempts(String userEmail) async {
     if (!isReady || client == null) return [];
     try {
-      final supaUser = await getUserByEmail(userEmail);
-      if (supaUser == null) return [];
-      final userId = supaUser['id'] as int;
+      final userId = await _resolveUserId(userEmail);
+      if (userId == null) return [];
 
       final res = await client!
           .from('quiz_attempts')
@@ -473,13 +485,28 @@ class SupabaseService {
     }
   }
 
+  /// Tarik seluruh bank soal kuis teori dari Cloud Supabase untuk sinkronisasi master data
+  Future<List<Map<String, dynamic>>> fetchAllQuizQuestions() async {
+    if (!isReady || client == null) return [];
+    try {
+      final res = await client!
+          .from('quiz_questions')
+          .select()
+          .order('id', ascending: true)
+          .range(0, 1999);
+      return List<Map<String, dynamic>>.from(res);
+    } catch (e) {
+      debugPrint('Supabase fetchAllQuizQuestions error: $e');
+      return [];
+    }
+  }
+
   /// Tarik riwayat pindaian kuis praktikum milik user dari Cloud Supabase
   Future<List<Map<String, dynamic>>> fetchPracticeScans(String userEmail) async {
     if (!isReady || client == null) return [];
     try {
-      final supaUser = await getUserByEmail(userEmail);
-      if (supaUser == null) return [];
-      final userId = supaUser['id'] as int;
+      final userId = await _resolveUserId(userEmail);
+      if (userId == null) return [];
 
       final res = await client!
           .from('scans')

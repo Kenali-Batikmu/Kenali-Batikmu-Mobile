@@ -1,3 +1,4 @@
+import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../core/database/database_helper.dart';
@@ -8,6 +9,7 @@ import '../models/app_models.dart';
 class ModuleProvider with ChangeNotifier {
   List<ModuleModel> _modules = [];
   List<BatikMotifModel> _motifs = [];
+  String? _activeUserEmail;
 
   List<ModuleModel> get modules => _modules;
   List<BatikMotifModel> get motifs => _motifs;
@@ -15,6 +17,10 @@ class ModuleProvider with ChangeNotifier {
   int get completedModulesCount => _modules.where((m) => m.progressPercent >= 100).length;
   int get totalModulesCount => _modules.length;
   int get overallProgressPercent => totalModulesCount > 0 ? ((completedModulesCount / totalModulesCount) * 100).round() : 0;
+
+  void clearLoadedUserTrack() {
+    _activeUserEmail = null;
+  }
 
   void setModules(List<ModuleModel> mods) {
     _modules = mods;
@@ -30,6 +36,9 @@ class ModuleProvider with ChangeNotifier {
   Future<void> loadMasterData({int? userId, String? userEmail}) async {
     final db = await DatabaseHelper.instance.database;
     if (db != null) {
+      if (userEmail != null && userEmail.trim().isNotEmpty) {
+        _activeUserEmail = userEmail.trim().toLowerCase();
+      }
       final dbMotifs = await DatabaseHelper.instance.getAllMotifs();
       if (dbMotifs.isNotEmpty) {
         _motifs = dbMotifs;
@@ -48,6 +57,7 @@ class ModuleProvider with ChangeNotifier {
 
   /// Reset progres seluruh modul di memori ke kondisi awal (0%) saat logout/ganti user
   void resetModuleProgressInMemory() {
+    _activeUserEmail = null;
     for (int i = 0; i < _modules.length; i++) {
       _modules[i] = _modules[i].copyWith(
         historyDone: false,
@@ -68,25 +78,30 @@ class ModuleProvider with ChangeNotifier {
     try {
       final cleanEmail = email.trim().toLowerCase();
       final effectiveUserId = userId ?? 1;
+      final sameUser = _activeUserEmail == cleanEmail;
+      _activeUserEmail = cleanEmail;
 
-      Map<int, Map<String, dynamic>> sqliteProgressMap = {};
-      final list = await DatabaseHelper.instance.getUserModuleProgressList(effectiveUserId, userEmail: cleanEmail);
-      for (final row in list) {
-        final mId = row['module_id'] as int;
-        sqliteProgressMap[mId] = row;
-      }
+      final list = await DatabaseHelper.instance.getUserModuleProgressList(
+        effectiveUserId,
+        userEmail: cleanEmail,
+      );
+      final Map<int, Map<String, dynamic>> sqliteProgressMap = {
+        for (final row in list) row['module_id'] as int: row,
+      };
 
       final prefs = await SharedPreferences.getInstance();
 
       for (int i = 0; i < _modules.length; i++) {
-        final mId = _modules[i].id;
+        final currentMem = _modules[i];
+        final mId = currentMem.id;
         final sqlRow = sqliteProgressMap[mId];
+        final userKeyPrefix = 'user_${cleanEmail}_module_$mId';
 
-        bool? h;
-        bool? c;
-        bool? g;
-        bool? q;
-        bool? p;
+        bool h;
+        bool c;
+        bool g;
+        bool q;
+        bool p;
         int? qS;
         int? pS;
 
@@ -99,31 +114,59 @@ class ModuleProvider with ChangeNotifier {
           qS = sqlRow['quiz_score'] as int?;
           pS = sqlRow['practice_score'] as int?;
 
-          final userKeyPrefix = 'user_${cleanEmail}_module_$mId';
-          await prefs.setBool('${userKeyPrefix}_history', h);
-          await prefs.setBool('${userKeyPrefix}_character', c);
-          await prefs.setBool('${userKeyPrefix}_gallery', g);
-          await prefs.setBool('${userKeyPrefix}_quiz', q);
-          await prefs.setBool('${userKeyPrefix}_practice', p);
-          if (qS != null) await prefs.setInt('${userKeyPrefix}_quizScore', qS);
-          if (pS != null) await prefs.setInt('${userKeyPrefix}_practiceScore', pS);
+          // Simpan ke SharedPreferences hanya bila nilai berubah untuk menghindari I/O berlebih
+          if (prefs.getBool('${userKeyPrefix}_history') != h) {
+            await prefs.setBool('${userKeyPrefix}_history', h);
+          }
+          if (prefs.getBool('${userKeyPrefix}_character') != c) {
+            await prefs.setBool('${userKeyPrefix}_character', c);
+          }
+          if (prefs.getBool('${userKeyPrefix}_gallery') != g) {
+            await prefs.setBool('${userKeyPrefix}_gallery', g);
+          }
+          if (prefs.getBool('${userKeyPrefix}_quiz') != q) {
+            await prefs.setBool('${userKeyPrefix}_quiz', q);
+          }
+          if (prefs.getBool('${userKeyPrefix}_practice') != p) {
+            await prefs.setBool('${userKeyPrefix}_practice', p);
+          }
+          if (qS != null && prefs.getInt('${userKeyPrefix}_quizScore') != qS) {
+            await prefs.setInt('${userKeyPrefix}_quizScore', qS);
+          }
+          if (pS != null && prefs.getInt('${userKeyPrefix}_practiceScore') != pS) {
+            await prefs.setInt('${userKeyPrefix}_practiceScore', pS);
+          }
         } else {
-          final userKeyPrefix = 'user_${cleanEmail}_module_$mId';
-          h = prefs.getBool('${userKeyPrefix}_history');
-          c = prefs.getBool('${userKeyPrefix}_character');
-          g = prefs.getBool('${userKeyPrefix}_gallery');
-          q = prefs.getBool('${userKeyPrefix}_quiz');
-          p = prefs.getBool('${userKeyPrefix}_practice');
+          h = prefs.getBool('${userKeyPrefix}_history') ?? false;
+          c = prefs.getBool('${userKeyPrefix}_character') ?? false;
+          g = prefs.getBool('${userKeyPrefix}_gallery') ?? false;
+          q = prefs.getBool('${userKeyPrefix}_quiz') ?? false;
+          p = prefs.getBool('${userKeyPrefix}_practice') ?? false;
           qS = prefs.getInt('${userKeyPrefix}_quizScore');
           pS = prefs.getInt('${userKeyPrefix}_practiceScore');
         }
 
-        final tempMod = _modules[i].copyWith(
-          historyDone: h ?? false,
-          characterDone: c ?? false,
-          galleryDone: g ?? false,
-          quizDone: q ?? false,
-          practiceDone: p ?? false,
+        // Local-Wins Merge in-memory: sinkronisasi latar tidak boleh menimpa progres aktif yang lebih baru
+        if (sameUser) {
+          h = h || currentMem.historyDone;
+          c = c || currentMem.characterDone;
+          g = g || currentMem.galleryDone;
+          q = q || currentMem.quizDone;
+          p = p || currentMem.practiceDone;
+          if (currentMem.quizScore != null) {
+            qS = qS != null ? max(qS, currentMem.quizScore!) : currentMem.quizScore;
+          }
+          if (currentMem.practiceScore != null) {
+            pS = pS != null ? max(pS, currentMem.practiceScore!) : currentMem.practiceScore;
+          }
+        }
+
+        final tempMod = currentMem.copyWith(
+          historyDone: h,
+          characterDone: c,
+          galleryDone: g,
+          quizDone: q,
+          practiceDone: p,
           quizScore: qS,
           practiceScore: pS,
         );
@@ -140,44 +183,85 @@ class ModuleProvider with ChangeNotifier {
     String pillar, {
     required int userId,
     required String? userEmail,
-  }) async {
-    final index = _modules.indexWhere((m) => m.id == moduleId);
-    if (index != -1) {
-      final old = _modules[index];
-      bool h = old.historyDone;
-      bool c = old.characterDone;
-      bool g = old.galleryDone;
-      bool q = old.quizDone;
-      bool p = old.practiceDone;
-
-      if (pillar == 'history' && !h) h = true;
-      if (pillar == 'character' && !c) c = true;
-      if (pillar == 'gallery' && !g) g = true;
-
-      final tempMod = old.copyWith(
-        historyDone: h,
-        characterDone: c,
-        galleryDone: g,
+  }) =>
+      updatePillarsProgress(
+        moduleId,
+        [pillar],
+        userId: userId,
+        userEmail: userEmail,
       );
-      final int percent = tempMod.calculateProgressPercent();
-      final bool isPassed = tempMod.isCompleted;
 
-      _modules[index] = tempMod.copyWith(progressPercent: percent);
-      notifyListeners();
+  /// Memperbarui satu atau beberapa pilar modul sekaligus secara atomik (hanya jika berubah)
+  Future<void> updatePillarsProgress(
+    int moduleId,
+    List<String> pillars, {
+    required int userId,
+    required String? userEmail,
+  }) async {
+    if (pillars.isEmpty) return;
+    final index = _modules.indexWhere((m) => m.id == moduleId);
+    if (index == -1) return;
 
-      try {
-        final prefs = await SharedPreferences.getInstance();
-        final userKey = userEmail?.trim().toLowerCase() ?? 'guest';
-        final userKeyPrefix = 'user_${userKey}_module_$moduleId';
-        await prefs.setInt('${userKeyPrefix}_progress', percent);
-        await prefs.setBool('${userKeyPrefix}_history', h);
-        await prefs.setBool('${userKeyPrefix}_character', c);
-        await prefs.setBool('${userKeyPrefix}_gallery', g);
-        await prefs.setBool('${userKeyPrefix}_quiz', q);
-        await prefs.setBool('${userKeyPrefix}_practice', p);
+    final old = _modules[index];
+    final changedPillars = <String>[];
+    bool h = old.historyDone;
+    bool c = old.characterDone;
+    bool g = old.galleryDone;
+    final bool q = old.quizDone;
+    final bool p = old.practiceDone;
 
-        await DatabaseHelper.instance.upsertUserModuleProgress(
-          userId: userId,
+    if (pillars.contains('history') && !h) {
+      h = true;
+      changedPillars.add('history');
+    }
+    if (pillars.contains('character') && !c) {
+      c = true;
+      changedPillars.add('character');
+    }
+    if (pillars.contains('gallery') && !g) {
+      g = true;
+      changedPillars.add('gallery');
+    }
+
+    // Change-only guard: lewati penulisan disk dan network jika pilar sudah selesai
+    if (changedPillars.isEmpty) return;
+
+    if (userEmail != null && userEmail.trim().isNotEmpty) {
+      _activeUserEmail = userEmail.trim().toLowerCase();
+    }
+
+    final tempMod = old.copyWith(
+      historyDone: h,
+      characterDone: c,
+      galleryDone: g,
+    );
+    final int percent = tempMod.calculateProgressPercent();
+    final bool isPassed = tempMod.isCompleted;
+
+    _modules[index] = tempMod.copyWith(progressPercent: percent);
+    notifyListeners();
+
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final userKey = userEmail?.trim().toLowerCase() ?? 'guest';
+      final userKeyPrefix = 'user_${userKey}_module_$moduleId';
+      await prefs.setInt('${userKeyPrefix}_progress', percent);
+      await prefs.setBool('${userKeyPrefix}_history', h);
+      await prefs.setBool('${userKeyPrefix}_character', c);
+      await prefs.setBool('${userKeyPrefix}_gallery', g);
+      await prefs.setBool('${userKeyPrefix}_quiz', q);
+      await prefs.setBool('${userKeyPrefix}_practice', p);
+
+      await DatabaseHelper.instance.updatePillarsProgress(
+        userId,
+        moduleId,
+        changedPillars,
+        userEmail: userEmail,
+      );
+
+      if (userEmail != null) {
+        SupabaseService.instance.syncUserModuleProgress(
+          userEmail: userEmail,
           moduleId: moduleId,
           progressPercent: percent,
           historyDone: h,
@@ -189,32 +273,19 @@ class ModuleProvider with ChangeNotifier {
           practiceScore: old.practiceScore,
           passingScore: old.passingScore,
           isPassed: isPassed,
-        );
-
-        if (userEmail != null) {
-          SupabaseService.instance.syncUserModuleProgress(
-            userEmail: userEmail,
-            moduleId: moduleId,
-            progressPercent: percent,
-            historyDone: h,
-            characterDone: c,
-            galleryDone: g,
-            quizDone: q,
-            practiceDone: p,
-            quizScore: old.quizScore,
-            practiceScore: old.practiceScore,
-            passingScore: old.passingScore,
-            isPassed: isPassed,
-          ).then((success) {
-            if (success) {
-              DatabaseHelper.instance.markUserModuleProgressSynced(userId, moduleId);
-            }
-          }).catchError((e) {
-            debugPrint('Cloud sync pillar fallback: $e');
-          });
-        }
-      } catch (_) {}
-    }
+        ).then((success) {
+          if (success) {
+            DatabaseHelper.instance.markUserModuleProgressSynced(
+              userId,
+              moduleId,
+              userEmail: userEmail,
+            );
+          }
+        }).catchError((e) {
+          debugPrint('Cloud sync pillar fallback: $e');
+        });
+      }
+    } catch (_) {}
   }
 
   /// Memperbarui skor kuis pada modul in-memory

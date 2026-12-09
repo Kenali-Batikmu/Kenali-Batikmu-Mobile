@@ -4,6 +4,7 @@ import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../../../core/services/quiz_audio_service.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../models/app_models.dart';
 import '../../../providers/app_provider.dart';
@@ -164,7 +165,7 @@ class _PillarQuizPreviewState extends State<PillarQuizPreview>
     _playNavigationEffectSound();
   }
 
-  void _playEffectSound() {
+  void _playEffectSound({bool? passed}) {
     _returnEffectOperations = _returnEffectOperations
         .then((_) async {
           if (!_isAppActive) return;
@@ -184,7 +185,14 @@ class _PillarQuizPreviewState extends State<PillarQuizPreview>
                 },
               );
           try {
-            await _returnEffectPlayer.play(AssetSource('audio/effect.mp3'));
+            if (passed != null) {
+              await QuizAudioService.playOutcomeSound(
+                _returnEffectPlayer,
+                passed: passed,
+              );
+            } else {
+              await _returnEffectPlayer.play(AssetSource('audio/effect.mp3'));
+            }
             if (!_isAppActive &&
                 _returnEffectPlayer.state == PlayerState.playing) {
               await _returnEffectPlayer.pause();
@@ -266,7 +274,7 @@ class _PillarQuizPreviewState extends State<PillarQuizPreview>
             initialShowResult: initialShowResult,
             historyData: historyData,
             onClickSound: _playPracticeClickSound,
-            onResultEffect: _playEffectSound,
+            onResultEffect: (passed) => _playEffectSound(passed: passed),
             onNavigationEffect: _playNavigationEffectSound,
           ),
         ),
@@ -484,26 +492,23 @@ class _PillarQuizPreviewState extends State<PillarQuizPreview>
                               ),
                               const SizedBox(width: 12),
                               Expanded(
-                                child: Row(
-                                  mainAxisAlignment:
-                                      MainAxisAlignment.spaceBetween,
-                                  crossAxisAlignment: CrossAxisAlignment.center,
+                                child: Wrap(
+                                  spacing: 8,
+                                  runSpacing: 6,
+                                  alignment: WrapAlignment.spaceBetween,
+                                  crossAxisAlignment: WrapCrossAlignment.center,
                                   children: [
-                                    Expanded(
-                                      child: Text(
-                                        'Kuis Teori',
-                                        style: AppTheme.satoshi(
-                                          fontSize: 17.5,
-                                          fontWeight: FontWeight.w800,
-                                          color: isDark
-                                              ? Colors.white
-                                              : const Color(0xFF2C1810),
-                                        ),
-                                        maxLines: 2,
+                                    Text(
+                                      'Kuis Teori',
+                                      style: AppTheme.satoshi(
+                                        fontSize: 17.5,
+                                        fontWeight: FontWeight.w800,
+                                        color: isDark
+                                            ? Colors.white
+                                            : const Color(0xFF2C1810),
                                       ),
                                     ),
-                                    if (hasQuizAttempt) ...[
-                                      const SizedBox(width: 8),
+                                    if (hasQuizAttempt)
                                       Container(
                                         padding: const EdgeInsets.symmetric(
                                           horizontal: 10,
@@ -559,7 +564,6 @@ class _PillarQuizPreviewState extends State<PillarQuizPreview>
                                           ],
                                         ),
                                       ),
-                                    ],
                                   ],
                                 ),
                               ),
@@ -762,26 +766,23 @@ class _PillarQuizPreviewState extends State<PillarQuizPreview>
                               ),
                               const SizedBox(width: 12),
                               Expanded(
-                                child: Row(
-                                  mainAxisAlignment:
-                                      MainAxisAlignment.spaceBetween,
-                                  crossAxisAlignment: CrossAxisAlignment.center,
+                                child: Wrap(
+                                  spacing: 8,
+                                  runSpacing: 6,
+                                  alignment: WrapAlignment.spaceBetween,
+                                  crossAxisAlignment: WrapCrossAlignment.center,
                                   children: [
-                                    Expanded(
-                                      child: Text(
-                                        'Kuis Praktik',
-                                        style: AppTheme.satoshi(
-                                          fontSize: 17.5,
-                                          fontWeight: FontWeight.w800,
-                                          color: isDark
-                                              ? Colors.white
-                                              : const Color(0xFF2C1810),
-                                        ),
-                                        maxLines: 2,
+                                    Text(
+                                      'Kuis Praktik',
+                                      style: AppTheme.satoshi(
+                                        fontSize: 17.5,
+                                        fontWeight: FontWeight.w800,
+                                        color: isDark
+                                            ? Colors.white
+                                            : const Color(0xFF2C1810),
                                       ),
                                     ),
-                                    if (hasAttempted) ...[
-                                      const SizedBox(width: 8),
+                                    if (hasAttempted)
                                       Container(
                                         padding: const EdgeInsets.symmetric(
                                           horizontal: 10,
@@ -831,7 +832,6 @@ class _PillarQuizPreviewState extends State<PillarQuizPreview>
                                           ],
                                         ),
                                       ),
-                                    ],
                                   ],
                                 ),
                               ),

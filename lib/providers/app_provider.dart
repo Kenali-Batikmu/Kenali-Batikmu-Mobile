@@ -1,8 +1,10 @@
 import 'dart:async';
+import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../core/database/database_helper.dart';
 import '../core/services/email_service.dart';
+import '../core/services/supabase_service.dart';
 import '../models/app_models.dart';
 import 'auth_provider.dart';
 import 'module_provider.dart';
@@ -40,10 +42,13 @@ class AppProvider with ChangeNotifier {
   List<ScanHistoryModel> get scanHistories => quizProvider.scanHistories;
   int get scannedMotifsCount => quizProvider.scannedMotifsCount;
 
-  // Delegasi Getter Tema
+  // Delegasi Getter Tema & Konektivitas
   bool get isDarkMode => themeProvider.isDarkMode;
+  bool get isOffline => syncProvider.isOffline;
+  bool get hasCheckedConnectivity => syncProvider.hasInitializedConnectivity;
 
   Future<void>? _initFuture;
+  Future<void>? _syncFuture;
 
   AppProvider({bool initialIsLoggedIn = false, String? initialEmail}) {
     themeProvider = ThemeProvider();
@@ -115,23 +120,34 @@ class AppProvider with ChangeNotifier {
     } finally {
       notifyListeners();
       _syncBackground();
-      syncProvider.setupConnectivityListener(_syncBackground);
+      syncProvider.setupConnectivityListener(() => _syncBackground());
     }
   }
 
-  Future<void> _syncBackground() async {
+  Future<void> _syncBackground({bool forceMasterSync = false}) async {
+    if (_syncFuture != null) {
+      await _syncFuture;
+      if (!forceMasterSync) return;
+    }
+    _syncFuture = _runSyncBackground(forceMasterSync: forceMasterSync).whenComplete(() {
+      _syncFuture = null;
+    });
+    return _syncFuture!;
+  }
+
+  Future<void> _runSyncBackground({bool forceMasterSync = false}) async {
     try {
       // 1. Unggah antrean offline terlebih dahulu ke Supabase
       await processOfflineQueue();
-      // 2. Sinkronkan master data dari cloud
-      await syncMasterDataFromCloud();
+      // 2. Sinkronkan master data dari cloud (dengan guard jeda 24 jam & fingerprint diff)
+      await syncMasterDataFromCloud(force: forceMasterSync);
       // 3. Tarik dan merge progres pengguna dari cloud
       if (currentUser != null) {
         await syncUserProgressFromServer();
       }
       notifyListeners();
     } catch (e) {
-      debugPrint('AppProvider _syncBackground error: $e');
+      debugPrint('AppProvider _runSyncBackground error: $e');
     }
   }
 
@@ -201,12 +217,15 @@ class AppProvider with ChangeNotifier {
   // DELEGASI OPERASI MODUL & PILAR
   // ─────────────────────────────────────────────────────────────────────────
 
-  Future<void> updatePillarProgress(int moduleId, String pillar) async {
+  Future<void> updatePillarProgress(int moduleId, String pillar) =>
+      updatePillarsProgress(moduleId, [pillar]);
+
+  Future<void> updatePillarsProgress(int moduleId, List<String> pillars) async {
     final userId = currentUser?.id ?? 1;
     final userEmail = currentUser?.email;
-    await moduleProvider.updatePillarProgress(
+    await moduleProvider.updatePillarsProgress(
       moduleId,
-      pillar,
+      pillars,
       userId: userId,
       userEmail: userEmail,
     );
@@ -260,7 +279,11 @@ class AppProvider with ChangeNotifier {
   }
 
   Future<List<Map<String, dynamic>>> getPracticeAttempts(int moduleId) =>
-      quizProvider.getPracticeAttempts(moduleId, userId: currentUser?.id ?? 1);
+      quizProvider.getPracticeAttempts(
+        moduleId,
+        userId: currentUser?.id ?? 1,
+        userEmail: currentUser?.email,
+      );
 
   void addUniversalScanResult({required String motifName, required double confidence}) =>
       quizProvider.addUniversalScanResult(motifName: motifName, confidence: confidence);
@@ -269,24 +292,33 @@ class AppProvider with ChangeNotifier {
   // DELEGASI OPERASI SINKRONISASI (SYNC)
   // ─────────────────────────────────────────────────────────────────────────
 
-  Future<bool> syncMasterDataFromCloud() async {
+  Future<bool> syncMasterDataFromCloud({bool force = false}) async {
     return await syncProvider.syncMasterDataFromCloud(
+      force: force,
       onMasterDataUpdated: (newMotifs, newModules) {
         if (newMotifs.isNotEmpty) moduleProvider.setMotifs(newMotifs);
         if (newModules.isNotEmpty) {
-          // Preservasi progres modul yang sedang aktif di memori
+          // Preservasi progres modul yang sedang aktif di memori (nilai tertinggi menang)
           final mergedModules = newModules.map((newMod) {
             final existingIndex = modules.indexWhere((m) => m.id == newMod.id);
             if (existingIndex == -1) return newMod;
             final existing = modules[existingIndex];
+            final bestQuizScore =
+                (existing.quizScore != null && newMod.quizScore != null)
+                    ? max(existing.quizScore!, newMod.quizScore!)
+                    : (existing.quizScore ?? newMod.quizScore);
+            final bestPracticeScore =
+                (existing.practiceScore != null && newMod.practiceScore != null)
+                    ? max(existing.practiceScore!, newMod.practiceScore!)
+                    : (existing.practiceScore ?? newMod.practiceScore);
             final merged = newMod.copyWith(
               historyDone: existing.historyDone || newMod.historyDone,
               characterDone: existing.characterDone || newMod.characterDone,
               galleryDone: existing.galleryDone || newMod.galleryDone,
               quizDone: existing.quizDone || newMod.quizDone,
               practiceDone: existing.practiceDone || newMod.practiceDone,
-              quizScore: existing.quizScore ?? newMod.quizScore,
-              practiceScore: existing.practiceScore ?? newMod.practiceScore,
+              quizScore: bestQuizScore,
+              practiceScore: bestPracticeScore,
             );
             return merged.copyWith(
               progressPercent: merged.calculateProgressPercent(),
@@ -314,9 +346,55 @@ class AppProvider with ChangeNotifier {
     return await syncProvider.processOfflineQueue(currentUser: currentUser!);
   }
 
+  /// Menyegarkan data lokal maupun sinkronisasi cloud (saat online) untuk pull-to-refresh.
+  Future<({bool isOnline, String message})> refreshAppData() async {
+    final isOnline = await syncProvider.checkIsOnlineNow();
+    final user = currentUser;
+
+    if (!isOnline) {
+      await moduleProvider.loadMasterData(
+        userId: user?.id,
+        userEmail: user?.email,
+      );
+      if (user != null) {
+        await moduleProvider.loadUserModuleProgress(user.email, userId: user.id);
+        await quizProvider.loadScanHistories(user.id, userEmail: user.email);
+      }
+      notifyListeners();
+      return (
+        isOnline: false,
+        message: 'Mode offline - menampilkan data lokal terbaru',
+      );
+    }
+
+    if (moduleProvider.modules.isEmpty) {
+      await moduleProvider.loadMasterData(
+        userId: user?.id,
+        userEmail: user?.email,
+      );
+    }
+
+    await _syncBackground(forceMasterSync: true);
+    if (!SupabaseService.instance.isReady && user != null) {
+      await moduleProvider.loadUserModuleProgress(user.email, userId: user.id);
+      await quizProvider.loadScanHistories(user.id, userEmail: user.email);
+    }
+    return (
+      isOnline: true,
+      message: 'Data dan progres berhasil diperbarui',
+    );
+  }
+
   Future<void> migrateFreshDatabase() async {
     authProvider.setLoading(true);
     notifyListeners();
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove(SyncProvider.masterSyncLastAtKey);
+      await prefs.remove(SyncProvider.masterSyncFingerprintKey);
+    } catch (_) {}
+    SupabaseService.instance.clearUserIdCache();
+    moduleProvider.clearLoadedUserTrack();
     await DatabaseHelper.instance.migrateFresh();
     await initApp();
     authProvider.setLoading(false);

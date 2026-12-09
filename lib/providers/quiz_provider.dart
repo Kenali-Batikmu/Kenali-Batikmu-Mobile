@@ -69,6 +69,7 @@ class QuizProvider with ChangeNotifier {
 
         await DatabaseHelper.instance.upsertUserModuleProgress(
           userId: userId,
+          userEmail: userEmail,
           moduleId: moduleId,
           progressPercent: percent,
           historyDone: module.historyDone,
@@ -85,6 +86,7 @@ class QuizProvider with ChangeNotifier {
 
       await DatabaseHelper.instance.saveQuizAttempt(
         userId: userId,
+        userEmail: userEmail,
         moduleId: moduleId,
         score: score,
         passed: passed,
@@ -132,7 +134,11 @@ class QuizProvider with ChangeNotifier {
             isPassed: isPassed,
           ).then((success) {
             if (success) {
-              DatabaseHelper.instance.markUserModuleProgressSynced(userId, moduleId);
+              DatabaseHelper.instance.markUserModuleProgressSynced(
+                userId,
+                moduleId,
+                userEmail: userEmail,
+              );
             }
           }).catchError((e) {
             debugPrint('Cloud sync quiz progress fallback: $e');
@@ -177,6 +183,7 @@ class QuizProvider with ChangeNotifier {
 
         await DatabaseHelper.instance.upsertUserModuleProgress(
           userId: userId,
+          userEmail: userEmail,
           moduleId: moduleId,
           progressPercent: percent,
           historyDone: module.historyDone,
@@ -193,6 +200,7 @@ class QuizProvider with ChangeNotifier {
 
       await DatabaseHelper.instance.savePracticeAttempt(
         userId: userId,
+        userEmail: userEmail,
         moduleId: moduleId,
         topMotifId: module?.motifId,
         confidence: normalizedScore,
@@ -236,7 +244,7 @@ class QuizProvider with ChangeNotifier {
               imageUrl: publicUrl,
             ).then((success) {
               if (success) {
-                DatabaseHelper.instance.getUnsyncedScans(userId).then((list) {
+                DatabaseHelper.instance.getUnsyncedScans(userId, userEmail: userEmail).then((list) {
                   if (list.isNotEmpty) {
                     DatabaseHelper.instance.markScanSynced(list.last['id'] as int);
                   }
@@ -254,7 +262,7 @@ class QuizProvider with ChangeNotifier {
               imageUrl: null,
             ).then((success) {
               if (success) {
-                DatabaseHelper.instance.getUnsyncedScans(userId).then((list) {
+                DatabaseHelper.instance.getUnsyncedScans(userId, userEmail: userEmail).then((list) {
                   if (list.isNotEmpty) {
                     DatabaseHelper.instance.markScanSynced(list.last['id'] as int);
                   }
@@ -307,7 +315,11 @@ class QuizProvider with ChangeNotifier {
             isPassed: isPassed,
           ).then((success) {
             if (success) {
-              DatabaseHelper.instance.markUserModuleProgressSynced(userId, moduleId);
+              DatabaseHelper.instance.markUserModuleProgressSynced(
+                userId,
+                moduleId,
+                userEmail: userEmail,
+              );
             }
           }).catchError((e) {
             debugPrint('Cloud sync practice progress fallback: $e');
@@ -334,9 +346,17 @@ class QuizProvider with ChangeNotifier {
   }
 
   /// Mengambil riwayat percobaan praktikum dari SQLite lokal
-  Future<List<Map<String, dynamic>>> getPracticeAttempts(int moduleId, {int? userId}) async {
+  Future<List<Map<String, dynamic>>> getPracticeAttempts(
+    int moduleId, {
+    int? userId,
+    String? userEmail,
+  }) async {
     final effectiveUserId = userId ?? 1;
-    return await DatabaseHelper.instance.getPracticeAttempts(userId: effectiveUserId, moduleId: moduleId);
+    return await DatabaseHelper.instance.getPracticeAttempts(
+      userId: effectiveUserId,
+      moduleId: moduleId,
+      userEmail: userEmail,
+    );
   }
 
   /// Menambahkan riwayat hasil pindaian universal

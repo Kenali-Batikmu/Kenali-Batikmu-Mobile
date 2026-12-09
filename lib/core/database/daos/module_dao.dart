@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:sqflite/sqflite.dart';
 import '../../../models/app_models.dart';
+import 'user_dao.dart';
 
 /// Data Access Object (DAO) untuk kurikulum modul pembelajaran, motif batik, dan progres pilar
 class ModuleDao {
@@ -45,28 +46,41 @@ class ModuleDao {
     }
   }
 
-  /// Sinkronisasi daftar motif dari cloud ke SQLite lokal (UPSERT)
+  /// Sinkronisasi daftar motif dari cloud ke SQLite lokal (UPSERT aman terhadap FK)
   Future<int> upsertMotifs(List<Map<String, dynamic>> motifs) async {
     final db = await _getDb();
     if (db == null || motifs.isEmpty) return 0;
     try {
-      final batch = db.batch();
-      for (var m in motifs) {
-        batch.insert(
-          'batik_motifs',
-          {
-            'id': m['id'],
+      final existingRows = await db.query('batik_motifs', columns: ['id']);
+      final existingIds = <int>{
+        for (final r in existingRows)
+          if (r['id'] is int) r['id'] as int,
+      };
+      await db.transaction((txn) async {
+        final batch = txn.batch();
+        for (final m in motifs) {
+          final id = m['id'] as int?;
+          final payload = <String, Object?>{
             'name': m['name'],
             'slug': m['slug'],
             'origin_region': m['origin_region'] ?? 'Nusantara',
             'short_description': m['short_description'] ?? '',
             'thumbnail_url': normalizeNullableAssetPath(m['thumbnail_url']?.toString()),
             'ml_class_index': m['ml_class_index'] ?? 0,
-          },
-          conflictAlgorithm: ConflictAlgorithm.replace,
-        );
-      }
-      await batch.commit(noResult: true);
+          };
+          if (id != null && existingIds.contains(id)) {
+            batch.update('batik_motifs', payload, where: 'id = ?', whereArgs: [id]);
+          } else {
+            if (id != null) payload['id'] = id;
+            batch.insert(
+              'batik_motifs',
+              payload,
+              conflictAlgorithm: ConflictAlgorithm.ignore,
+            );
+          }
+        }
+        await batch.commit(noResult: true);
+      });
       return motifs.length;
     } catch (e) {
       debugPrint('ModuleDao upsertMotifs error: $e');
@@ -300,30 +314,26 @@ class ModuleDao {
     }
   }
 
-  /// Ambil seluruh modul beserta progres pengguna (jika userId/userEmail diberikan)
+  /// Ambil seluruh modul beserta progres pengguna (4 query massal bebas N+1)
   Future<List<ModuleModel>> getAllModules({int? userId, String? userEmail}) async {
     final db = await _getDb();
     if (db == null) return [];
     try {
       int? effectiveUserId = userId;
       if (userEmail != null && userEmail.trim().isNotEmpty) {
-        final u = await db.query(
-          'users',
-          columns: ['id'],
-          where: 'LOWER(email) = ?',
-          whereArgs: [userEmail.trim().toLowerCase()],
-          limit: 1,
+        effectiveUserId = await UserDao.resolveEffectiveUserId(
+          db,
+          userId ?? -1,
+          userEmail: userEmail,
         );
-        if (u.isNotEmpty) {
-          effectiveUserId = u.first['id'] as int;
-        }
+        if (effectiveUserId == -1 && userId == null) effectiveUserId = null;
       }
 
-      final List<Map<String, dynamic>> rows;
+      final Future<List<Map<String, dynamic>>> modulesFuture;
       if (effectiveUserId != null) {
-        rows = await db.rawQuery('''
+        modulesFuture = db.rawQuery('''
           SELECT 
-            m.id, m.motif_id, m.title, m.description, m.cover_image, m.passing_score, m.order_no,
+            m.id, m.motif_id, m.title, m.description, m.cover_image, m.video_url, m.passing_score, m.order_no,
             COALESCE(p.progress_percent, 0) as progress_percent,
             COALESCE(p.history_done, 0) as history_done,
             COALESCE(p.character_done, 0) as character_done,
@@ -338,9 +348,9 @@ class ModuleDao {
           ORDER BY m.order_no ASC
         ''', [effectiveUserId]);
       } else {
-        rows = await db.rawQuery('''
+        modulesFuture = db.rawQuery('''
           SELECT 
-            m.id, m.motif_id, m.title, m.description, m.cover_image, m.passing_score, m.order_no,
+            m.id, m.motif_id, m.title, m.description, m.cover_image, m.video_url, m.passing_score, m.order_no,
             0 as progress_percent,
             0 as history_done,
             0 as character_done,
@@ -354,13 +364,46 @@ class ModuleDao {
         ''');
       }
 
-      List<ModuleModel> list = [];
-      for (var r in rows) {
+      // Jalankan query massal paralel untuk menggantikan 80+ query N+1
+      final bulkResults = await Future.wait([
+        modulesFuture,
+        db.query('batik_motifs', columns: ['id', 'name', 'origin_region']),
+        db.query('module_contents', orderBy: 'module_id ASC, order_no ASC'),
+        db.query('module_gallery_images', orderBy: 'module_id ASC, order_no ASC'),
+      ]);
+
+      final rows = bulkResults[0];
+      final motifById = <int, Map<String, Object?>>{
+        for (final m in bulkResults[1])
+          if (m['id'] is int) m['id'] as int: m,
+      };
+      final contentsByModule = <int, List<Map<String, Object?>>>{};
+      for (final c in bulkResults[2]) {
+        final mId = c['module_id'] as int?;
+        if (mId != null) contentsByModule.putIfAbsent(mId, () => []).add(c);
+      }
+      final galleryByModule = <int, List<Map<String, Object?>>>{};
+      for (final g in bulkResults[3]) {
+        final mId = g['module_id'] as int?;
+        if (mId != null) galleryByModule.putIfAbsent(mId, () => []).add(g);
+      }
+
+      final list = <ModuleModel>[];
+      for (final r in rows) {
         final mId = r['id'] as int;
-        final content = await getModuleContent(mId);
+        final motifId = r['motif_id'] as int;
+        final motif = motifById[motifId];
+        final content = _buildModuleContentModel(
+          origin: (motif?['origin_region'] as String?) ?? 'Nusantara',
+          motifName: (motif?['name'] as String?) ?? 'Batik Nusantara',
+          videoUrl: ((r['video_url'] as String?) ?? '').trim(),
+          coverImage: normalizeAssetImagePath((r['cover_image'] as String?) ?? ''),
+          contents: contentsByModule[mId] ?? const [],
+          galleryRows: galleryByModule[mId] ?? const [],
+        );
         final tempMod = ModuleModel(
           id: mId,
-          motifId: r['motif_id'] as int,
+          motifId: motifId,
           title: r['title'] as String,
           description: r['description'] as String,
           coverImage: normalizeNullableAssetPath(r['cover_image'] as String?),
@@ -398,12 +441,12 @@ class ModuleDao {
         WHERE m.id = ? LIMIT 1
       ''', [moduleId]);
 
-      String origin = 'Nusantara';
-      String motifName = 'Batik Nusantara';
-      if (motifRows.isNotEmpty) {
-        origin = motifRows.first['origin_region'] as String? ?? 'Nusantara';
-        motifName = motifRows.first['name'] as String? ?? 'Batik Nusantara';
-      }
+      final origin = motifRows.isNotEmpty
+          ? (motifRows.first['origin_region'] as String? ?? 'Nusantara')
+          : 'Nusantara';
+      final motifName = motifRows.isNotEmpty
+          ? (motifRows.first['name'] as String? ?? 'Batik Nusantara')
+          : 'Batik Nusantara';
 
       final videoRows = await db.query(
         'modules',
@@ -425,36 +468,6 @@ class ModuleDao {
         whereArgs: [moduleId],
         orderBy: 'order_no ASC',
       );
-
-      final sejarahRows = contents.where((c) => c['pillar'] == 'sejarah_filosofi').toList();
-      final karakterRows = contents.where((c) => c['pillar'] == 'karakteristik').toList();
-      final sumberRujukan = <String>[];
-      for (final row in sejarahRows) {
-        if (((row['title'] as String?) ?? '').trim() == 'Sumber & Rujukan') {
-          sumberRujukan.addAll(
-            (((row['body'] as String?) ?? '')
-                    .split('\n')
-                    .map((e) => e.trim())
-                    .where((e) => e.isNotEmpty))
-                .toList(),
-          );
-        }
-      }
-
-      String bodyAt(List<Map<String, Object?>> rows, int index) {
-        if (index < rows.length) return (rows[index]['body'] as String?) ?? '';
-        return '';
-      }
-
-      String sejarahByTitle(String title, int index) {
-        for (final row in sejarahRows) {
-          if (((row['title'] as String?) ?? '').trim() == title) {
-            return (row['body'] as String?) ?? '';
-          }
-        }
-        return bodyAt(sejarahRows, index);
-      }
-
       final galleryRows = await db.query(
         'module_gallery_images',
         where: 'module_id = ?',
@@ -462,88 +475,13 @@ class ModuleDao {
         orderBy: 'order_no ASC',
       );
 
-      List<GaleriModel> galeri = galleryRows.map((g) {
-        return GaleriModel(
-          imageUrl: normalizeAssetImagePath(g['image_url'] as String? ?? ''),
-          caption: g['caption'] as String? ?? 'Dokumentasi Motif',
-        );
-      }).toList();
-
-      if (galeri.isEmpty) {
-        galeri = [
-          GaleriModel(
-            imageUrl: coverImage,
-            caption: 'Kain Batik $motifName',
-          ),
-        ];
-      }
-
-      String fallbackImageAt(int position) {
-        if (galeri.length > position && galeri[position].imageUrl.isNotEmpty) {
-          return galeri[position].imageUrl;
-        }
-        return coverImage;
-      }
-
-      KarakteristikDetailModel detailAt(int index, String defaultTitle, String defaultBadge) {
-        if (index < karakterRows.length) {
-          final row = karakterRows[index];
-          final storedImage = normalizeAssetImagePath((row['image_url'] as String?) ?? '');
-          return KarakteristikDetailModel(
-            title: (row['title'] as String?) ?? defaultTitle,
-            desc: (row['body'] as String?) ?? '',
-            badge: ((row['badge'] as String?) ?? '').trim().isEmpty
-                ? defaultBadge
-                : (row['badge'] as String).trim(),
-            image: storedImage.isNotEmpty ? storedImage : fallbackImageAt(index),
-          );
-        }
-        return KarakteristikDetailModel(
-          title: defaultTitle,
-          desc: '',
-          badge: defaultBadge,
-          image: fallbackImageAt(index),
-        );
-      }
-
-      final pakemList = <PakemModel>[
-        for (final row in karakterRows.skip(4))
-          PakemModel(
-            title: (row['title'] as String?) ?? '',
-            desc: (row['body'] as String?) ?? '',
-          ),
-      ];
-
-      final sejarahBody = sejarahByTitle('Hakikat & Simbol', 0);
-
-      return ModuleContentModel(
+      return _buildModuleContentModel(
         origin: origin,
-        sejarahDanFilosofi: SejarahFilosofiModel(
-          youtubeUrl: videoUrl,
-          deskripsiUtama: sejarahBody.isNotEmpty
-              ? sejarahBody
-              : 'Pelajari sejarah dan nilai luhur yang terkandung dalam motif $motifName.',
-          asalDaerah: sejarahByTitle('Asal Daerah & Sejarah', 1).isNotEmpty
-              ? sejarahByTitle('Asal Daerah & Sejarah', 1)
-              : origin,
-          maknaFilosofis: sejarahByTitle('Makna Filosofis Simbolik', 2).isNotEmpty
-              ? sejarahByTitle('Makna Filosofis Simbolik', 2)
-              : 'Mengajarkan nilai kesabaran, keluhuran budi, dan harmoni dengan alam.',
-          penggunaan: sejarahByTitle('Penggunaan Tradisional & Pakem', 3).isNotEmpty
-              ? sejarahByTitle('Penggunaan Tradisional & Pakem', 3)
-              : 'Dikenakan dalam upacara adat tradisi, perayaan resmi, maupun busana kontemporer.',
-        ),
-        karakteristik: KarakteristikModel(
-          deskripsi: bodyAt(karakterRows, 0).isNotEmpty
-              ? bodyAt(karakterRows, 0)
-              : 'Karakteristik khas motif $motifName dengan sapuan canting presisi.',
-          strukturUtama: detailAt(1, 'Struktur Utama Motif', 'Struktur Utama'),
-          ornamen: detailAt(2, 'Isen-isen Tradisional', 'Isen-Isen'),
-          warna: detailAt(3, 'Pewarnaan Khas', 'Pewarnaan'),
-          pakemList: pakemList,
-        ),
-        galeri: galeri,
-        sumberRujukan: sumberRujukan,
+        motifName: motifName,
+        videoUrl: videoUrl,
+        coverImage: coverImage,
+        contents: contents,
+        galleryRows: galleryRows,
       );
     } catch (e) {
       debugPrint('ModuleDao getModuleContent error: $e');
@@ -551,68 +489,194 @@ class ModuleDao {
     }
   }
 
-  /// Memperbarui progres baca pilar modul (history, character, atau gallery)
-  Future<void> updatePillarProgress(int userId, int moduleId, String pillar) async {
-    final db = await _getDb();
-    if (db == null) return;
-    try {
-      final now = DateTime.now().toIso8601String();
-      final rows = await db.query(
-        'user_module_progress',
-        where: 'user_id = ? AND module_id = ?',
-        whereArgs: [userId, moduleId],
-      );
-
-      int h = 0, c = 0, g = 0, q = 0, p = 0;
-      int? qS, pS;
-      int passScore = 70;
-      if (rows.isNotEmpty) {
-        h = rows.first['history_done'] as int? ?? 0;
-        c = rows.first['character_done'] as int? ?? 0;
-        g = rows.first['gallery_done'] as int? ?? 0;
-        q = rows.first['quiz_done'] as int? ?? 0;
-        p = rows.first['practice_done'] as int? ?? 0;
-        qS = rows.first['quiz_score'] as int?;
-        pS = rows.first['practice_score'] as int?;
-        passScore = rows.first['passing_score'] as int? ?? 70;
+  ModuleContentModel _buildModuleContentModel({
+    required String origin,
+    required String motifName,
+    required String videoUrl,
+    required String coverImage,
+    required List<Map<String, Object?>> contents,
+    required List<Map<String, Object?>> galleryRows,
+  }) {
+    final sejarahRows = contents.where((c) => c['pillar'] == 'sejarah_filosofi').toList();
+    final karakterRows = contents.where((c) => c['pillar'] == 'karakteristik').toList();
+    final sumberRujukan = <String>[];
+    for (final row in sejarahRows) {
+      if (((row['title'] as String?) ?? '').trim() == 'Sumber & Rujukan') {
+        sumberRujukan.addAll(
+          (((row['body'] as String?) ?? '')
+                  .split('\n')
+                  .map((e) => e.trim())
+                  .where((e) => e.isNotEmpty))
+              .toList(),
+        );
       }
+    }
 
-      if (pillar == 'history') h = 1;
-      if (pillar == 'character') c = 1;
-      if (pillar == 'gallery') g = 1;
+    String bodyAt(List<Map<String, Object?>> rows, int index) {
+      if (index < rows.length) return (rows[index]['body'] as String?) ?? '';
+      return '';
+    }
 
-      // 5 komponen masing-masing 20%: Kuis hanya menyumbang 20% jika lulus KKM (>= 70)
-      int completedComponents = (h == 1 ? 1 : 0) +
-          (c == 1 ? 1 : 0) +
-          (g == 1 ? 1 : 0) +
-          (q == 1 && (qS ?? 0) >= passScore ? 1 : 0) +
-          (p == 1 && (pS ?? 0) >= passScore ? 1 : 0);
-      int percent = (completedComponents * 20).clamp(0, 100);
-      String status = percent >= 100 ? 'completed' : (percent > 0 ? 'in_progress' : 'not_started');
-      int isPassed = percent >= 100 ? 1 : 0;
+    String sejarahByTitle(String title, int index) {
+      for (final row in sejarahRows) {
+        if (((row['title'] as String?) ?? '').trim() == title) {
+          return (row['body'] as String?) ?? '';
+        }
+      }
+      return bodyAt(sejarahRows, index);
+    }
 
-      if (rows.isEmpty) {
-        await db.insert('user_module_progress', {
-          'user_id': userId,
-          'module_id': moduleId,
-          'status': status,
-          'progress_percent': percent,
-          'history_done': h,
-          'character_done': c,
-          'gallery_done': g,
-          'quiz_done': q,
-          'practice_done': p,
-          'quiz_score': qS,
-          'practice_score': pS,
-          'passing_score': passScore,
-          'is_passed': isPassed,
-          'last_accessed_at': now,
-          'is_synced': 0,
-        });
-      } else {
-        await db.update(
+    List<GaleriModel> galeri = galleryRows.map((g) {
+      return GaleriModel(
+        imageUrl: normalizeAssetImagePath(g['image_url'] as String? ?? ''),
+        caption: g['caption'] as String? ?? 'Dokumentasi Motif',
+      );
+    }).toList();
+
+    if (galeri.isEmpty) {
+      galeri = [
+        GaleriModel(
+          imageUrl: coverImage,
+          caption: 'Kain Batik $motifName',
+        ),
+      ];
+    }
+
+    String fallbackImageAt(int position) {
+      if (galeri.length > position && galeri[position].imageUrl.isNotEmpty) {
+        return galeri[position].imageUrl;
+      }
+      return coverImage;
+    }
+
+    KarakteristikDetailModel detailAt(int index, String defaultTitle, String defaultBadge) {
+      if (index < karakterRows.length) {
+        final row = karakterRows[index];
+        final storedImage = normalizeAssetImagePath((row['image_url'] as String?) ?? '');
+        return KarakteristikDetailModel(
+          title: (row['title'] as String?) ?? defaultTitle,
+          desc: (row['body'] as String?) ?? '',
+          badge: ((row['badge'] as String?) ?? '').trim().isEmpty
+              ? defaultBadge
+              : (row['badge'] as String).trim(),
+          image: storedImage.isNotEmpty ? storedImage : fallbackImageAt(index),
+        );
+      }
+      return KarakteristikDetailModel(
+        title: defaultTitle,
+        desc: '',
+        badge: defaultBadge,
+        image: fallbackImageAt(index),
+      );
+    }
+
+    final pakemList = <PakemModel>[
+      for (final row in karakterRows.skip(4))
+        PakemModel(
+          title: (row['title'] as String?) ?? '',
+          desc: (row['body'] as String?) ?? '',
+        ),
+    ];
+
+    final sejarahBody = sejarahByTitle('Hakikat & Simbol', 0);
+
+    return ModuleContentModel(
+      origin: origin,
+      sejarahDanFilosofi: SejarahFilosofiModel(
+        youtubeUrl: videoUrl,
+        deskripsiUtama: sejarahBody.isNotEmpty
+            ? sejarahBody
+            : 'Pelajari sejarah dan nilai luhur yang terkandung dalam motif $motifName.',
+        asalDaerah: sejarahByTitle('Asal Daerah & Sejarah', 1).isNotEmpty
+            ? sejarahByTitle('Asal Daerah & Sejarah', 1)
+            : origin,
+        maknaFilosofis: sejarahByTitle('Makna Filosofis Simbolik', 2).isNotEmpty
+            ? sejarahByTitle('Makna Filosofis Simbolik', 2)
+            : 'Mengajarkan nilai kesabaran, keluhuran budi, dan harmoni dengan alam.',
+        penggunaan: sejarahByTitle('Penggunaan Tradisional & Pakem', 3).isNotEmpty
+            ? sejarahByTitle('Penggunaan Tradisional & Pakem', 3)
+            : 'Dikenakan dalam upacara adat tradisi, perayaan resmi, maupun busana kontemporer.',
+      ),
+      karakteristik: KarakteristikModel(
+        deskripsi: bodyAt(karakterRows, 0).isNotEmpty
+            ? bodyAt(karakterRows, 0)
+            : 'Karakteristik khas motif $motifName dengan sapuan canting presisi.',
+        strukturUtama: detailAt(1, 'Struktur Utama Motif', 'Struktur Utama'),
+        ornamen: detailAt(2, 'Isen-isen Tradisional', 'Isen-Isen'),
+        warna: detailAt(3, 'Pewarnaan Khas', 'Pewarnaan'),
+        pakemList: pakemList,
+      ),
+      galeri: galeri,
+      sumberRujukan: sumberRujukan,
+    );
+  }
+
+  /// Memperbarui progres baca satu pilar modul (history, character, atau gallery)
+  Future<void> updatePillarProgress(
+    int userId,
+    int moduleId,
+    String pillar, {
+    String? userEmail,
+  }) =>
+      updatePillarsProgress(userId, moduleId, [pillar], userEmail: userEmail);
+
+  /// Memperbarui satu atau beberapa pilar modul secara atomik ke SQLite lokal
+  Future<void> updatePillarsProgress(
+    int userId,
+    int moduleId,
+    List<String> pillars, {
+    String? userEmail,
+  }) async {
+    final db = await _getDb();
+    if (db == null || pillars.isEmpty) return;
+    try {
+      final effectiveUserId = await UserDao.resolveEffectiveUserId(
+        db,
+        userId,
+        userEmail: userEmail,
+      );
+      await db.transaction((txn) async {
+        final now = DateTime.now().toIso8601String();
+        final rows = await txn.query(
           'user_module_progress',
-          {
+          where: 'user_id = ? AND module_id = ?',
+          whereArgs: [effectiveUserId, moduleId],
+        );
+
+        int h = 0, c = 0, g = 0, q = 0, p = 0;
+        int? qS, pS;
+        int passScore = 70;
+        if (rows.isNotEmpty) {
+          h = rows.first['history_done'] as int? ?? 0;
+          c = rows.first['character_done'] as int? ?? 0;
+          g = rows.first['gallery_done'] as int? ?? 0;
+          q = rows.first['quiz_done'] as int? ?? 0;
+          p = rows.first['practice_done'] as int? ?? 0;
+          qS = rows.first['quiz_score'] as int?;
+          pS = rows.first['practice_score'] as int?;
+          passScore = rows.first['passing_score'] as int? ?? 70;
+        }
+
+        final oldH = h, oldC = c, oldG = g;
+        if (pillars.contains('history')) h = 1;
+        if (pillars.contains('character')) c = 1;
+        if (pillars.contains('gallery')) g = 1;
+        if (rows.isNotEmpty && h == oldH && c == oldC && g == oldG) return;
+
+        // 5 komponen masing-masing 20%: Kuis hanya menyumbang 20% jika lulus KKM (>= 70)
+        int completedComponents = (h == 1 ? 1 : 0) +
+            (c == 1 ? 1 : 0) +
+            (g == 1 ? 1 : 0) +
+            (q == 1 && (qS ?? 0) >= passScore ? 1 : 0) +
+            (p == 1 && (pS ?? 0) >= passScore ? 1 : 0);
+        int percent = (completedComponents * 20).clamp(0, 100);
+        String status = percent >= 100 ? 'completed' : (percent > 0 ? 'in_progress' : 'not_started');
+        int isPassed = percent >= 100 ? 1 : 0;
+
+        if (rows.isEmpty) {
+          await txn.insert('user_module_progress', {
+            'user_id': effectiveUserId,
+            'module_id': moduleId,
             'status': status,
             'progress_percent': percent,
             'history_done': h,
@@ -625,15 +689,34 @@ class ModuleDao {
             'passing_score': passScore,
             'is_passed': isPassed,
             'last_accessed_at': now,
-            if (percent >= 100) 'completed_at': now,
             'is_synced': 0,
-          },
-          where: 'user_id = ? AND module_id = ?',
-          whereArgs: [userId, moduleId],
-        );
-      }
+          });
+        } else {
+          await txn.update(
+            'user_module_progress',
+            {
+              'status': status,
+              'progress_percent': percent,
+              'history_done': h,
+              'character_done': c,
+              'gallery_done': g,
+              'quiz_done': q,
+              'practice_done': p,
+              'quiz_score': qS,
+              'practice_score': pS,
+              'passing_score': passScore,
+              'is_passed': isPassed,
+              'last_accessed_at': now,
+              if (percent >= 100) 'completed_at': now,
+              'is_synced': 0,
+            },
+            where: 'user_id = ? AND module_id = ?',
+            whereArgs: [effectiveUserId, moduleId],
+          );
+        }
+      });
     } catch (e) {
-      debugPrint('ModuleDao updatePillarProgress error: $e');
+      debugPrint('ModuleDao updatePillarsProgress error: $e');
     }
   }
 
@@ -642,19 +725,11 @@ class ModuleDao {
     final db = await _getDb();
     if (db == null) return [];
     try {
-      int effectiveUserId = userId;
-      if (userEmail != null && userEmail.trim().isNotEmpty) {
-        final u = await db.query(
-          'users',
-          columns: ['id'],
-          where: 'LOWER(email) = ?',
-          whereArgs: [userEmail.trim().toLowerCase()],
-          limit: 1,
-        );
-        if (u.isNotEmpty) {
-          effectiveUserId = u.first['id'] as int;
-        }
-      }
+      final effectiveUserId = await UserDao.resolveEffectiveUserId(
+        db,
+        userId,
+        userEmail: userEmail,
+      );
 
       return await db.query(
         'user_module_progress',
@@ -686,9 +761,10 @@ class ModuleDao {
     return null;
   }
 
-  /// Simpan atau perbarui progres modul pengguna ke SQLite (UPSERT)
+  /// Simpan atau perbarui progres modul pengguna ke SQLite secara atomik (UPSERT)
   Future<bool> upsertUserModuleProgress({
     required int userId,
+    String? userEmail,
     required int moduleId,
     required int progressPercent,
     required bool historyDone,
@@ -705,33 +781,55 @@ class ModuleDao {
     final db = await _getDb();
     if (db == null) return false;
     try {
+      final effectiveUserId = await UserDao.resolveEffectiveUserId(
+        db,
+        userId,
+        userEmail: userEmail,
+      );
       final now = DateTime.now().toIso8601String();
       final status = progressPercent >= 100
           ? 'completed'
           : (progressPercent > 0 ? 'in_progress' : 'not_started');
 
-      await db.insert(
+      final existing = await db.query(
         'user_module_progress',
-        {
-          'user_id': userId,
-          'module_id': moduleId,
-          'status': status,
-          'progress_percent': progressPercent,
-          'history_done': historyDone ? 1 : 0,
-          'character_done': characterDone ? 1 : 0,
-          'gallery_done': galleryDone ? 1 : 0,
-          'quiz_done': quizDone ? 1 : 0,
-          'practice_done': practiceDone ? 1 : 0,
-          'quiz_score': quizScore,
-          'practice_score': practiceScore,
-          'passing_score': passingScore,
-          'is_passed': isPassed ? 1 : 0,
-          'completed_at': progressPercent >= 100 ? now : null,
-          'last_accessed_at': now,
-          'is_synced': isSynced ? 1 : 0,
-        },
-        conflictAlgorithm: ConflictAlgorithm.replace,
+        columns: ['id', 'completed_at'],
+        where: 'user_id = ? AND module_id = ?',
+        whereArgs: [effectiveUserId, moduleId],
+        limit: 1,
       );
+
+      final payload = <String, Object?>{
+        'user_id': effectiveUserId,
+        'module_id': moduleId,
+        'status': status,
+        'progress_percent': progressPercent,
+        'history_done': historyDone ? 1 : 0,
+        'character_done': characterDone ? 1 : 0,
+        'gallery_done': galleryDone ? 1 : 0,
+        'quiz_done': quizDone ? 1 : 0,
+        'practice_done': practiceDone ? 1 : 0,
+        'quiz_score': quizScore,
+        'practice_score': practiceScore,
+        'passing_score': passingScore,
+        'is_passed': isPassed ? 1 : 0,
+        'completed_at': progressPercent >= 100
+            ? (existing.isNotEmpty ? (existing.first['completed_at'] ?? now) : now)
+            : null,
+        'last_accessed_at': now,
+        'is_synced': isSynced ? 1 : 0,
+      };
+
+      if (existing.isEmpty) {
+        await db.insert('user_module_progress', payload);
+      } else {
+        await db.update(
+          'user_module_progress',
+          payload,
+          where: 'id = ?',
+          whereArgs: [existing.first['id']],
+        );
+      }
       return true;
     } catch (e) {
       debugPrint('ModuleDao upsertUserModuleProgress error: $e');

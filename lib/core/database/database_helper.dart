@@ -102,7 +102,7 @@ class DatabaseHelper {
 
     return await openDatabase(
       path,
-      version: 8,
+      version: 9,
       onCreate: _createDB,
       onUpgrade: (db, oldVersion, newVersion) async {
         if (oldVersion < 3) {
@@ -120,7 +120,7 @@ class DatabaseHelper {
         if (oldVersion < 8) {
           await _applyCuratedModuleDefaults(db);
         }
-        await _ensureQuizQuestionsSeeded(db);
+        await _ensureQuizQuestionsSeeded(db, forceReplace: oldVersion < 9);
       },
       onOpen: (db) async {
         await db.execute('PRAGMA foreign_keys = ON');
@@ -131,11 +131,14 @@ class DatabaseHelper {
   }
 
   /// Memastikan seluruh 500 butir soal kuis (25 butir x 20 modul) tersimpan di SQLite lokal
-  Future<void> _ensureQuizQuestionsSeeded(Database db) async {
+  Future<void> _ensureQuizQuestionsSeeded(
+    Database db, {
+    bool forceReplace = false,
+  }) async {
     try {
       final count = Sqflite.firstIntValue(await db.rawQuery('SELECT COUNT(*) FROM quiz_questions')) ?? 0;
-      if (count < 500) {
-        debugPrint('DatabaseHelper: quiz_questions hanya $count butir, menyinkronkan 500 butir dari asset...');
+      if (forceReplace || count < 500) {
+        debugPrint('DatabaseHelper: menyinkronkan 500 butir soal kuis dari asset (count=$count, force=$forceReplace)...');
         final dbPath = await getDatabasesPath();
         final tempPath = join(dbPath, 'kenali_batikmu_seed_temp.db');
         final ByteData data = await rootBundle.load('assets/database/kenali_batikmu.db');
@@ -675,14 +678,27 @@ class DatabaseHelper {
   Future<List<ModuleModel>> getAllModules({int? userId, String? userEmail}) =>
       moduleDao.getAllModules(userId: userId, userEmail: userEmail);
   Future<ModuleContentModel?> getModuleContent(int moduleId) => moduleDao.getModuleContent(moduleId);
-  Future<void> updatePillarProgress(int userId, int moduleId, String pillar) =>
-      moduleDao.updatePillarProgress(userId, moduleId, pillar);
+  Future<void> updatePillarProgress(
+    int userId,
+    int moduleId,
+    String pillar, {
+    String? userEmail,
+  }) =>
+      moduleDao.updatePillarProgress(userId, moduleId, pillar, userEmail: userEmail);
+  Future<void> updatePillarsProgress(
+    int userId,
+    int moduleId,
+    List<String> pillars, {
+    String? userEmail,
+  }) =>
+      moduleDao.updatePillarsProgress(userId, moduleId, pillars, userEmail: userEmail);
   Future<List<Map<String, dynamic>>> getUserModuleProgressList(int userId, {String? userEmail}) =>
       moduleDao.getUserModuleProgressList(userId, userEmail: userEmail);
   Future<Map<String, dynamic>?> getUserModuleProgress(int userId, int moduleId) =>
       moduleDao.getUserModuleProgress(userId, moduleId);
   Future<bool> upsertUserModuleProgress({
     required int userId,
+    String? userEmail,
     required int moduleId,
     required int progressPercent,
     required bool historyDone,
@@ -698,6 +714,7 @@ class DatabaseHelper {
   }) =>
       moduleDao.upsertUserModuleProgress(
         userId: userId,
+        userEmail: userEmail,
         moduleId: moduleId,
         progressPercent: progressPercent,
         historyDone: historyDone,
@@ -717,6 +734,7 @@ class DatabaseHelper {
       quizDao.getQuizQuestions(moduleId, limit: limit, shuffle: shuffle);
   Future<void> saveQuizAttempt({
     required int userId,
+    String? userEmail,
     required int moduleId,
     required int score,
     required bool passed,
@@ -725,6 +743,7 @@ class DatabaseHelper {
   }) =>
       quizDao.saveQuizAttempt(
         userId: userId,
+        userEmail: userEmail,
         moduleId: moduleId,
         score: score,
         passed: passed,
@@ -733,6 +752,7 @@ class DatabaseHelper {
       );
   Future<void> savePracticeAttempt({
     required int userId,
+    String? userEmail,
     required int moduleId,
     int? topMotifId,
     required double confidence,
@@ -742,6 +762,7 @@ class DatabaseHelper {
   }) =>
       quizDao.savePracticeAttempt(
         userId: userId,
+        userEmail: userEmail,
         moduleId: moduleId,
         topMotifId: topMotifId,
         confidence: confidence,
@@ -754,8 +775,9 @@ class DatabaseHelper {
   Future<List<Map<String, dynamic>>> getPracticeAttempts({
     required int userId,
     int? moduleId,
+    String? userEmail,
   }) =>
-      quizDao.getPracticeAttempts(userId: userId, moduleId: moduleId);
+      quizDao.getPracticeAttempts(userId: userId, moduleId: moduleId, userEmail: userEmail);
 
   // --- User Delegation ---
   Future<bool> checkEmailExists(String email) => userDao.checkEmailExists(email);
@@ -802,6 +824,14 @@ class DatabaseHelper {
   Future<void> markScanSynced(int id) => offlineQueueDao.markScanSynced(id);
   Future<List<Map<String, dynamic>>> getUnsyncedUserModuleProgress(int userId, {String? userEmail}) =>
       offlineQueueDao.getUnsyncedUserModuleProgress(userId, userEmail: userEmail);
-  Future<void> markUserModuleProgressSynced(int userId, int moduleId) =>
-      offlineQueueDao.markUserModuleProgressSynced(userId, moduleId);
+  Future<void> markUserModuleProgressSynced(
+    int userId,
+    int moduleId, {
+    String? userEmail,
+  }) =>
+      offlineQueueDao.markUserModuleProgressSynced(
+        userId,
+        moduleId,
+        userEmail: userEmail,
+      );
 }
