@@ -2,6 +2,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../config/supabase_config.dart';
+import '../utils/webp_converter.dart';
 
 /// Layanan integrasi Cloud Supabase
 /// Menangani sinkronisasi data pengguna, modul, dan kuis secara non-blocking
@@ -40,6 +41,13 @@ class SupabaseService {
       debugPrint('Supabase info: Anon key belum dikonfigurasi. Berjalan dalam mode SQLite lokal.');
       return;
     }
+
+    // Jika singleton Supabase sudah sempat terinisialisasi (misal setelah timeout awal), pakai langsung
+    try {
+      Supabase.instance.client;
+      _isInitialized = true;
+      return;
+    } catch (_) {}
 
     try {
       await Supabase.initialize(
@@ -283,31 +291,33 @@ class SupabaseService {
       final file = File(filePath);
       if (!file.existsSync()) return null;
 
-      final ext = filePath.split('.').last.toLowerCase();
+      final rawBytes = await file.readAsBytes();
+      final converted = await WebpConverter.convertToWebp(rawBytes);
       final cleanEmail = email.replaceAll(RegExp(r'[^a-zA-Z0-9]'), '_');
-      final fileName = 'practice_${cleanEmail}_mod$moduleId.jpg';
+      final fileName = 'practice_${cleanEmail}_mod$moduleId.${converted.extension}';
 
-      // Bersihkan pindaian praktikum lama untuk modul ini agar hemat storage
+      // Bersihkan pindaian praktikum lama untuk modul ini agar hemat storage (1 per modul)
       try {
         await client!.storage.from('practices').remove([
+          'practice_${cleanEmail}_mod$moduleId.webp',
           'practice_${cleanEmail}_mod$moduleId.jpg',
           'practice_${cleanEmail}_mod$moduleId.png',
           'practice_${cleanEmail}_mod$moduleId.jpeg',
         ]);
       } catch (_) {}
 
-      final fileBytes = await file.readAsBytes();
       await client!.storage.from('practices').uploadBinary(
         fileName,
-        fileBytes,
+        converted.bytes,
         fileOptions: FileOptions(
-          contentType: ext == 'png' ? 'image/png' : 'image/jpeg',
+          contentType: converted.mimeType,
           upsert: true,
         ),
       );
 
-      final publicUrl = client!.storage.from('practices').getPublicUrl(fileName);
-      debugPrint('Supabase Storage: Foto praktikum modul $moduleId berhasil diupload & ditimpa: $publicUrl');
+      final baseUrl = client!.storage.from('practices').getPublicUrl(fileName);
+      final publicUrl = '$baseUrl?v=${DateTime.now().millisecondsSinceEpoch}';
+      debugPrint('Supabase Storage: Foto praktikum modul $moduleId berhasil dikonversi (${converted.extension}) & diupload: $publicUrl');
       return publicUrl;
     } catch (e) {
       debugPrint('Supabase uploadPracticeImage error: $e');

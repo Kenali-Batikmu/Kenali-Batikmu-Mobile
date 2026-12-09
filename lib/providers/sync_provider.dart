@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:math';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
@@ -9,12 +8,25 @@ import '../core/database/database_helper.dart';
 import '../core/services/supabase_service.dart';
 import '../models/app_models.dart';
 
+String _computeMasterFingerprintIsolate(
+  Map<String, List<Map<String, dynamic>>> tables,
+) {
+  return SyncProvider.computeMasterDataFingerprint(
+    motifs: tables['motifs'] ?? const [],
+    modules: tables['modules'] ?? const [],
+    contents: tables['contents'] ?? const [],
+    gallery: tables['gallery'] ?? const [],
+    questions: tables['questions'] ?? const [],
+  );
+}
+
 /// Provider pengelola sinkronisasi data awan (Supabase), antrean offline, dan pendengar koneksi jaringan
 class SyncProvider with ChangeNotifier {
   static const String masterSyncLastAtKey = 'master_sync_last_at_ms';
   static const String masterSyncFingerprintKey = 'master_sync_fingerprint';
   static const Duration defaultMasterSyncCooldown = Duration(hours: 24);
   StreamSubscription<List<ConnectivityResult>>? _connectivitySub;
+  Timer? _reconnectDebounceTimer;
   bool _wasOffline = false;
   bool _isOffline = false;
   bool _hasInitializedConnectivity = false;
@@ -53,8 +65,12 @@ class SyncProvider with ChangeNotifier {
     }
   }
 
-  void setupConnectivityListener(Future<void> Function() onReconnect) {
+  void setupConnectivityListener(
+    Future<void> Function() onReconnect, {
+    Duration reconnectDebounce = Duration.zero,
+  }) {
     _connectivitySub?.cancel();
+    _reconnectDebounceTimer?.cancel();
 
     // Inisialisasi status konektivitas saat awal aplikasi berjalan
     Connectivity().checkConnectivity().then((results) {
@@ -83,9 +99,19 @@ class SyncProvider with ChangeNotifier {
         _connectivityTransitionCount++;
         notifyListeners();
         debugPrint('SyncProvider: Sinyal internet aktif kembali, memicu background sync antrean offline...');
-        await onReconnect();
+        if (reconnectDebounce > Duration.zero) {
+          _reconnectDebounceTimer?.cancel();
+          _reconnectDebounceTimer = Timer(reconnectDebounce, () {
+            if (!_isOffline) {
+              unawaited(onReconnect());
+            }
+          });
+        } else {
+          await onReconnect();
+        }
       } else {
         if (!_wasOffline && isOffline) {
+          _reconnectDebounceTimer?.cancel();
           _lastTransitionWasReconnect = false;
           _connectivityTransitionCount++;
         }
@@ -96,6 +122,8 @@ class SyncProvider with ChangeNotifier {
   }
 
   void disposeListener() {
+    _reconnectDebounceTimer?.cancel();
+    _reconnectDebounceTimer = null;
     _connectivitySub?.cancel();
     _connectivitySub = null;
   }
@@ -184,13 +212,14 @@ class SyncProvider with ChangeNotifier {
       return false;
     }
 
-    final newFingerprint = computeMasterDataFingerprint(
-      motifs: cloudMotifs,
-      modules: cloudModules,
-      contents: cloudContents,
-      gallery: cloudGallery,
-      questions: cloudQuestions,
-    );
+    // Hitung fingerprint SHA-256 di background isolate agar UI thread tetap 60 FPS
+    final newFingerprint = await compute(_computeMasterFingerprintIsolate, {
+      'motifs': cloudMotifs,
+      'modules': cloudModules,
+      'contents': cloudContents,
+      'gallery': cloudGallery,
+      'questions': cloudQuestions,
+    });
 
     final prefs = await SharedPreferences.getInstance();
     final previousFingerprint = prefs.getString(masterSyncFingerprintKey);
@@ -294,62 +323,14 @@ class SyncProvider with ChangeNotifier {
     final userEmail = currentUser.email;
 
     try {
-      // 1. Tarik seluruh progres modul dari Supabase
+      // 1. Tarik seluruh progres modul dari Supabase lalu merge dalam 1 transaksi SQLite (Local-Wins)
       final cloudProgressList = await SupabaseService.instance.fetchUserModuleProgress(userEmail);
       if (cloudProgressList.isNotEmpty) {
-        final localList = await DatabaseHelper.instance.getUserModuleProgressList(userId, userEmail: userEmail);
-        final Map<int, Map<String, dynamic>> localMap = {
-          for (final r in localList) r['module_id'] as int: r
-        };
-
-        for (final row in cloudProgressList) {
-          final mId = row['module_id'] as int? ?? 0;
-          if (mId <= 0) continue;
-
-          final localRow = localMap[mId];
-          final localH = (localRow?['history_done'] as int? ?? 0) == 1;
-          final localC = (localRow?['character_done'] as int? ?? 0) == 1;
-          final localG = (localRow?['gallery_done'] as int? ?? 0) == 1;
-          final localQ = (localRow?['quiz_done'] as int? ?? 0) == 1;
-          final localP = (localRow?['practice_done'] as int? ?? 0) == 1;
-          final localQS = localRow?['quiz_score'] as int?;
-          final localPS = localRow?['practice_score'] as int?;
-
-          // Local Wins Merge: Nilai lokal yang lebih tinggi menang mutlak
-          final h = localH || row['history_done'] == true;
-          final c = localC || row['character_done'] == true;
-          final g = localG || row['gallery_done'] == true;
-          final q = localQ || row['quiz_done'] == true;
-          final p = localP || row['practice_done'] == true;
-          final int? qS = max(localQS ?? 0, row['quiz_score'] as int? ?? 0) > 0 ? max(localQS ?? 0, row['quiz_score'] as int? ?? 0) : null;
-          final int? pS = max(localPS ?? 0, row['practice_score'] as int? ?? 0) > 0 ? max(localPS ?? 0, row['practice_score'] as int? ?? 0) : null;
-          final passScore = row['passing_score'] as int? ?? 70;
-
-          final int completedComponents = (h ? 1 : 0) +
-              (c ? 1 : 0) +
-              (g ? 1 : 0) +
-              (q && (qS ?? 0) >= passScore ? 1 : 0) +
-              (p && (pS ?? 0) >= passScore ? 1 : 0);
-          final percent = (completedComponents * 20).clamp(0, 100);
-          final isPass = percent >= 100;
-
-          await DatabaseHelper.instance.upsertUserModuleProgress(
-            userId: userId,
-            userEmail: userEmail,
-            moduleId: mId,
-            progressPercent: percent,
-            historyDone: h,
-            characterDone: c,
-            galleryDone: g,
-            quizDone: q,
-            practiceDone: p,
-            quizScore: qS,
-            practiceScore: pS,
-            passingScore: passScore,
-            isPassed: isPass,
-            isSynced: true,
-          );
-        }
+        await DatabaseHelper.instance.moduleDao.mergeCloudUserModuleProgressBatch(
+          userId: userId,
+          userEmail: userEmail,
+          cloudRows: cloudProgressList,
+        );
       }
 
       // 2. Tarik riwayat praktikum dari tabel scans Supabase
@@ -415,12 +396,28 @@ class SyncProvider with ChangeNotifier {
       // 2. Sinkronkan riwayat pindaian/praktikum yang belum tersinkronkan
       final pendingScans = await DatabaseHelper.instance.getUnsyncedScans(userId, userEmail: userEmail);
       for (var s in pendingScans) {
+        final moduleId = s['module_id'] as int? ?? 1;
+        String? imageUrl = s['image_path'] as String?;
+        // Jika foto masih berupa path lokal (hasil scan offline), konversi WebP & unggah dulu ke Storage
+        if (imageUrl != null &&
+            imageUrl.isNotEmpty &&
+            !imageUrl.startsWith('http://') &&
+            !imageUrl.startsWith('https://')) {
+          final uploadedUrl = await SupabaseService.instance.uploadPracticeImage(
+            filePath: imageUrl,
+            email: userEmail,
+            moduleId: moduleId,
+          );
+          if (uploadedUrl != null && uploadedUrl.isNotEmpty) {
+            imageUrl = uploadedUrl;
+          }
+        }
         final success = await SupabaseService.instance.savePracticeScan(
           userEmail: userEmail,
-          moduleId: s['module_id'] as int? ?? 1,
+          moduleId: moduleId,
           confidence: (s['confidence'] as num? ?? 0.0).toDouble(),
           passed: (s['passed'] as int? ?? 0) == 1,
-          imageUrl: s['image_path'] as String?,
+          imageUrl: imageUrl,
         );
         if (success) {
           await DatabaseHelper.instance.markScanSynced(s['id'] as int);

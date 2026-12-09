@@ -258,5 +258,138 @@ void main() {
       expect(appliedSecond, isFalse);
       expect(callbackCount, equals(1));
     });
+
+    test('[Local-Wins Merge QC] mergeCloudUserModuleProgress tidak menimpa progres lokal yang lebih maju dan menjaga is_synced = 0', () async {
+      await DatabaseHelper.instance.updatePillarsProgress(
+        1,
+        2,
+        const ['history', 'character'],
+        userEmail: 'sekar@batikmu.id',
+      );
+
+      // Simulasikan tarik data cloud yang masih tertinggal (baru history = 20%)
+      final merged = await DatabaseHelper.instance.moduleDao.mergeCloudUserModuleProgress(
+        userId: 1,
+        userEmail: 'sekar@batikmu.id',
+        moduleId: 2,
+        cloudHistoryDone: true,
+        cloudCharacterDone: false,
+        cloudGalleryDone: false,
+        cloudQuizDone: false,
+        cloudPracticeDone: false,
+      );
+      expect(merged, isTrue);
+
+      final rowsAfterStaleCloud = await DatabaseHelper.instance.getUserModuleProgressList(
+        1,
+        userEmail: 'sekar@batikmu.id',
+      );
+      final mod2 = rowsAfterStaleCloud.firstWhere((r) => r['module_id'] == 2);
+      expect(mod2['history_done'], equals(1));
+      expect(mod2['character_done'], equals(1));
+      expect(mod2['progress_percent'], equals(40));
+      expect(mod2['is_synced'], equals(0));
+
+      // Jika cloud lebih maju pada komponen lain (galeri & kuis lulus), gabungkan keduanya
+      await DatabaseHelper.instance.moduleDao.mergeCloudUserModuleProgress(
+        userId: 1,
+        userEmail: 'sekar@batikmu.id',
+        moduleId: 2,
+        cloudHistoryDone: true,
+        cloudCharacterDone: true,
+        cloudGalleryDone: true,
+        cloudQuizDone: true,
+        cloudPracticeDone: false,
+        cloudQuizScore: 90,
+      );
+
+      final rowsAfterFullMerge = await DatabaseHelper.instance.getUserModuleProgressList(
+        1,
+        userEmail: 'sekar@batikmu.id',
+      );
+      final mod2Merged = rowsAfterFullMerge.firstWhere((r) => r['module_id'] == 2);
+      expect(mod2Merged['progress_percent'], equals(80));
+      expect(mod2Merged['quiz_score'], equals(90));
+      expect(mod2Merged['is_synced'], equals(1));
+    });
+
+    test('[Batch Merge & Debounce QC] mergeCloudUserModuleProgressBatch menggabungkan banyak modul dalam 1 transaksi dan reconnectDebounce mencegah pemicu ganda', () async {
+      await DatabaseHelper.instance.updatePillarsProgress(
+        1,
+        3,
+        const ['history'],
+        userEmail: 'sekar@batikmu.id',
+      );
+
+      final batchOk = await DatabaseHelper.instance.moduleDao.mergeCloudUserModuleProgressBatch(
+        userId: 1,
+        userEmail: 'sekar@batikmu.id',
+        cloudRows: [
+          {
+            'module_id': 3,
+            'history_done': false,
+            'character_done': false,
+            'gallery_done': false,
+            'quiz_done': false,
+            'practice_done': false,
+          },
+          {
+            'module_id': 4,
+            'history_done': true,
+            'character_done': true,
+            'gallery_done': false,
+            'quiz_done': false,
+            'practice_done': false,
+          },
+        ],
+      );
+      expect(batchOk, isTrue);
+
+      final rows = await DatabaseHelper.instance.getUserModuleProgressList(
+        1,
+        userEmail: 'sekar@batikmu.id',
+      );
+      final mod3 = rows.firstWhere((r) => r['module_id'] == 3);
+      final mod4 = rows.firstWhere((r) => r['module_id'] == 4);
+      expect(mod3['history_done'], equals(1));
+      expect(mod3['is_synced'], equals(0));
+      expect(mod4['progress_percent'], equals(40));
+      expect(mod4['is_synced'], equals(1));
+
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(connectivityMethodChannel, (call) async {
+        if (call.method == 'check') return ['none'];
+        return null;
+      });
+      messenger.setMockMethodCallHandler(
+        const MethodChannel(connectivityEventChannelName),
+        (call) async => null,
+      );
+
+      int reconnectCount = 0;
+      syncProvider.setupConnectivityListener(
+        () async => reconnectCount++,
+        reconnectDebounce: const Duration(milliseconds: 120),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+
+      Future<void> emit(List<String> values) async {
+        final encoded = const StandardMethodCodec().encodeSuccessEnvelope(values);
+        await messenger.handlePlatformMessage(connectivityEventChannelName, encoded, (_) {});
+      }
+
+      // Fluktuasi beruntun none -> mobile -> none -> wifi dalam rentang < 120ms
+      await emit(['mobile']);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      await emit(['none']);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      await emit(['wifi']);
+
+      // Belum melewati masa debounce
+      expect(reconnectCount, equals(0));
+      await Future<void>.delayed(const Duration(milliseconds: 160));
+      expect(reconnectCount, equals(1));
+    });
   });
 }

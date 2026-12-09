@@ -90,8 +90,6 @@ class AppProvider with ChangeNotifier {
 
   Future<void> _runInitApp({String? savedEmail}) async {
     try {
-      await themeProvider.initTheme();
-
       String? emailToLoad = savedEmail;
       if (emailToLoad == null) {
         final prefs = await SharedPreferences.getInstance();
@@ -122,7 +120,32 @@ class AppProvider with ChangeNotifier {
     } finally {
       notifyListeners();
       _syncBackground();
-      syncProvider.setupConnectivityListener(() => _syncBackground());
+      syncProvider.setupConnectivityListener(
+        () => _onReconnect(),
+        reconnectDebounce: const Duration(milliseconds: 500),
+      );
+    }
+  }
+
+  /// Saat perangkat pulih dari offline ke online, cukup unggah antrean progres/kuis dari HP ke server
+  /// tanpa menarik ulang 900+ baris master data maupun mereload seluruh tree UI agar tetap bebas lag.
+  Future<void> _onReconnect() async {
+    if (currentUser == null) return;
+    if (_syncFuture != null) {
+      await _syncFuture;
+    }
+    _syncFuture = _runReconnectPush().whenComplete(() {
+      _syncFuture = null;
+    });
+    return _syncFuture!;
+  }
+
+  Future<void> _runReconnectPush() async {
+    try {
+      await SupabaseService.instance.initialize();
+      await processOfflineQueue();
+    } catch (e) {
+      debugPrint('AppProvider _runReconnectPush error: $e');
     }
   }
 
@@ -148,7 +171,6 @@ class AppProvider with ChangeNotifier {
       if (currentUser != null) {
         await syncUserProgressFromServer();
       }
-      notifyListeners();
     } catch (e) {
       debugPrint('AppProvider _runSyncBackground error: $e');
     }

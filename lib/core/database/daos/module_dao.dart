@@ -836,4 +836,158 @@ class ModuleDao {
       return false;
     }
   }
+
+  static int? _maxNullableInt(int? a, int? b) {
+    final best = (a ?? 0) > (b ?? 0) ? (a ?? 0) : (b ?? 0);
+    return best > 0 ? best : null;
+  }
+
+  /// Menggabungkan satu baris progres modul dari cloud ke SQLite lokal secara atomik (Local-Wins).
+  Future<bool> mergeCloudUserModuleProgress({
+    required int userId,
+    String? userEmail,
+    required int moduleId,
+    required bool cloudHistoryDone,
+    required bool cloudCharacterDone,
+    required bool cloudGalleryDone,
+    required bool cloudQuizDone,
+    required bool cloudPracticeDone,
+    int? cloudQuizScore,
+    int? cloudPracticeScore,
+    int cloudPassingScore = 70,
+  }) =>
+      mergeCloudUserModuleProgressBatch(
+        userId: userId,
+        userEmail: userEmail,
+        cloudRows: [
+          {
+            'module_id': moduleId,
+            'history_done': cloudHistoryDone,
+            'character_done': cloudCharacterDone,
+            'gallery_done': cloudGalleryDone,
+            'quiz_done': cloudQuizDone,
+            'practice_done': cloudPracticeDone,
+            'quiz_score': cloudQuizScore,
+            'practice_score': cloudPracticeScore,
+            'passing_score': cloudPassingScore,
+          },
+        ],
+      );
+
+  /// Menggabungkan banyak baris progres cloud dalam 1 transaksi SQLite tunggal (Local-Wins).
+  /// Mencegah progres lokal yang baru dikerjakan tertimpa snapshot lama serta menghindari N+1 transaksi.
+  Future<bool> mergeCloudUserModuleProgressBatch({
+    required int userId,
+    String? userEmail,
+    required List<Map<String, dynamic>> cloudRows,
+  }) async {
+    if (cloudRows.isEmpty) return true;
+    final db = await _getDb();
+    if (db == null) return false;
+    try {
+      final effectiveUserId = await UserDao.resolveEffectiveUserId(
+        db,
+        userId,
+        userEmail: userEmail,
+      );
+      await db.transaction((txn) async {
+        final now = DateTime.now().toIso8601String();
+        final existingRows = await txn.query(
+          'user_module_progress',
+          where: 'user_id = ?',
+          whereArgs: [effectiveUserId],
+        );
+        final localByModule = <int, Map<String, Object?>>{
+          for (final r in existingRows)
+            if (r['module_id'] is int) r['module_id'] as int: r,
+        };
+
+        for (final row in cloudRows) {
+          final moduleId = row['module_id'] as int? ?? 0;
+          if (moduleId <= 0) continue;
+
+          final cloudHistoryDone = row['history_done'] == true;
+          final cloudCharacterDone = row['character_done'] == true;
+          final cloudGalleryDone = row['gallery_done'] == true;
+          final cloudQuizDone = row['quiz_done'] == true;
+          final cloudPracticeDone = row['practice_done'] == true;
+          final cloudQuizScore = row['quiz_score'] as int?;
+          final cloudPracticeScore = row['practice_score'] as int?;
+          final cloudPassingScore = row['passing_score'] as int? ?? 70;
+
+          final localRow = localByModule[moduleId];
+          final localH = (localRow?['history_done'] as int? ?? 0) == 1;
+          final localC = (localRow?['character_done'] as int? ?? 0) == 1;
+          final localG = (localRow?['gallery_done'] as int? ?? 0) == 1;
+          final localQ = (localRow?['quiz_done'] as int? ?? 0) == 1;
+          final localP = (localRow?['practice_done'] as int? ?? 0) == 1;
+          final localQS = localRow?['quiz_score'] as int?;
+          final localPS = localRow?['practice_score'] as int?;
+
+          final h = localH || cloudHistoryDone;
+          final c = localC || cloudCharacterDone;
+          final g = localG || cloudGalleryDone;
+          final q = localQ || cloudQuizDone;
+          final p = localP || cloudPracticeDone;
+          final int? qS = _maxNullableInt(localQS, cloudQuizScore);
+          final int? pS = _maxNullableInt(localPS, cloudPracticeScore);
+
+          final int completedComponents = (h ? 1 : 0) +
+              (c ? 1 : 0) +
+              (g ? 1 : 0) +
+              (q && (qS ?? 0) >= cloudPassingScore ? 1 : 0) +
+              (p && (pS ?? 0) >= cloudPassingScore ? 1 : 0);
+          final percent = (completedComponents * 20).clamp(0, 100);
+          final isPassed = percent >= 100;
+          final status = percent >= 100
+              ? 'completed'
+              : (percent > 0 ? 'in_progress' : 'not_started');
+
+          final bool localAhead = (localH && !cloudHistoryDone) ||
+              (localC && !cloudCharacterDone) ||
+              (localG && !cloudGalleryDone) ||
+              (localQ && !cloudQuizDone) ||
+              (localP && !cloudPracticeDone) ||
+              ((localQS ?? 0) > (cloudQuizScore ?? 0)) ||
+              ((localPS ?? 0) > (cloudPracticeScore ?? 0));
+
+          final payload = <String, Object?>{
+            'user_id': effectiveUserId,
+            'module_id': moduleId,
+            'status': status,
+            'progress_percent': percent,
+            'history_done': h ? 1 : 0,
+            'character_done': c ? 1 : 0,
+            'gallery_done': g ? 1 : 0,
+            'quiz_done': q ? 1 : 0,
+            'practice_done': p ? 1 : 0,
+            'quiz_score': qS,
+            'practice_score': pS,
+            'passing_score': cloudPassingScore,
+            'is_passed': isPassed ? 1 : 0,
+            'completed_at': percent >= 100
+                ? (localRow?['completed_at'] ?? now)
+                : null,
+            'last_accessed_at': now,
+            'is_synced': localAhead ? 0 : 1,
+          };
+
+          if (localRow == null) {
+            await txn.insert('user_module_progress', payload);
+          } else {
+            await txn.update(
+              'user_module_progress',
+              payload,
+              where: 'id = ?',
+              whereArgs: [localRow['id']],
+            );
+          }
+        }
+      });
+      return true;
+    } catch (e) {
+      debugPrint('ModuleDao mergeCloudUserModuleProgressBatch error: $e');
+      return false;
+    }
+  }
 }
