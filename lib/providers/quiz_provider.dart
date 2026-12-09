@@ -50,18 +50,17 @@ class QuizProvider with ChangeNotifier {
       final userKeyPrefix = 'user_${userKey}_module_$moduleId';
       final existingScore = module?.quizScore ?? 0;
       final bestScore = score > existingScore ? score : existingScore;
-      final passingScore = module?.passingScore ?? 70;
-      final isQuizSuccessful = bestScore > passingScore;
+      const bool isQuizAttempted = true;
 
-      await prefs.setBool('${userKeyPrefix}_quiz', isQuizSuccessful);
+      await prefs.setBool('${userKeyPrefix}_quiz', isQuizAttempted);
       await prefs.setInt('${userKeyPrefix}_quizScore', bestScore);
 
-      await prefs.setBool('module_${moduleId}_quiz', isQuizSuccessful);
+      await prefs.setBool('module_${moduleId}_quiz', isQuizAttempted);
       await prefs.setInt('module_${moduleId}_quizScore', bestScore);
 
       if (module != null) {
         final tempMod = module.copyWith(
-          quizDone: isQuizSuccessful,
+          quizDone: isQuizAttempted,
           quizScore: bestScore,
         );
         final int percent = tempMod.calculateProgressPercent();
@@ -75,7 +74,7 @@ class QuizProvider with ChangeNotifier {
           historyDone: module.historyDone,
           characterDone: module.characterDone,
           galleryDone: module.galleryDone,
-          quizDone: isQuizSuccessful,
+          quizDone: isQuizAttempted,
           practiceDone: module.practiceDone,
           quizScore: bestScore,
           practiceScore: module.practiceScore,
@@ -113,7 +112,7 @@ class QuizProvider with ChangeNotifier {
 
         if (module != null) {
           final tempMod = module.copyWith(
-            quizDone: isQuizSuccessful,
+            quizDone: isQuizAttempted,
             quizScore: bestScore,
           );
           final int percent = tempMod.calculateProgressPercent();
@@ -126,7 +125,7 @@ class QuizProvider with ChangeNotifier {
             historyDone: module.historyDone,
             characterDone: module.characterDone,
             galleryDone: module.galleryDone,
-            quizDone: isQuizSuccessful,
+            quizDone: isQuizAttempted,
             practiceDone: module.practiceDone,
             quizScore: bestScore,
             practiceScore: module.practiceScore,

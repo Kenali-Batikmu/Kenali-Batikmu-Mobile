@@ -124,8 +124,19 @@ class DatabaseHelper {
       },
       onOpen: (db) async {
         await db.execute('PRAGMA foreign_keys = ON');
-        await _ensureSeedData(db);
-        await _ensureQuizQuestionsSeeded(db);
+        bool seedReady = false;
+        try {
+          final meta = await db.rawQuery(
+            "SELECT value FROM _app_meta WHERE key = 'seed_v9' LIMIT 1",
+          );
+          seedReady = meta.isNotEmpty && meta.first['value'] == '1';
+        } catch (_) {
+          seedReady = false;
+        }
+        if (!seedReady) {
+          await _ensureSeedData(db);
+          await _ensureQuizQuestionsSeeded(db);
+        }
       },
     );
   }
@@ -177,41 +188,28 @@ class DatabaseHelper {
     final db = target ?? await database;
     if (db == null) return;
     try {
-      // Penanda kurasi terbaru: setiap modul wajib punya blok "Sumber & Rujukan",
-      // foto pada kartu karakteristik, dan 5 foto galeri. Data lama (versi dev)
-      // bisa punya ratusan baris konten tanpa penanda ini, sehingga jumlah baris
-      // saja tidak cukup untuk menentukan kelengkapan data.
-      final moduleCount = Sqflite.firstIntValue(
-            await db.rawQuery('SELECT COUNT(*) FROM modules'),
-          ) ??
-          0;
-      final sumberCount = Sqflite.firstIntValue(
-            await db.rawQuery(
-              "SELECT COUNT(*) FROM module_contents WHERE title = 'Sumber & Rujukan'",
-            ),
-          ) ??
-          0;
-      final galleryCount = Sqflite.firstIntValue(
-            await db.rawQuery(
-              'SELECT COUNT(*) FROM module_gallery_images '
-              'WHERE image_url IS NOT NULL AND TRIM(image_url) <> ?',
-              [''],
-            ),
-          ) ??
-          0;
-      var karakterImageCount = 0;
+      // Penanda kurasi terbaru dalam 1 query gabungan agar cold-start tetap ringan
+      int moduleCount = 0;
+      int sumberCount = 0;
+      int galleryCount = 0;
+      int karakterImageCount = 0;
       try {
-        karakterImageCount = Sqflite.firstIntValue(
-              await db.rawQuery(
-                'SELECT COUNT(*) FROM module_contents '
-                'WHERE pillar = ? AND image_url IS NOT NULL AND TRIM(image_url) <> ?',
-                ['karakteristik', ''],
-              ),
-            ) ??
-            0;
+        final summary = await db.rawQuery('''
+          SELECT
+            (SELECT COUNT(*) FROM modules) AS m_cnt,
+            (SELECT COUNT(*) FROM module_contents WHERE title = 'Sumber & Rujukan') AS s_cnt,
+            (SELECT COUNT(*) FROM module_gallery_images WHERE image_url IS NOT NULL AND TRIM(image_url) <> '') AS g_cnt,
+            (SELECT COUNT(*) FROM module_contents WHERE pillar = 'karakteristik' AND image_url IS NOT NULL AND TRIM(image_url) <> '') AS k_cnt
+        ''');
+        if (summary.isNotEmpty) {
+          moduleCount = (summary.first['m_cnt'] as int?) ?? 0;
+          sumberCount = (summary.first['s_cnt'] as int?) ?? 0;
+          galleryCount = (summary.first['g_cnt'] as int?) ?? 0;
+          karakterImageCount = (summary.first['k_cnt'] as int?) ?? 0;
+        }
       } catch (_) {
         // Kolom image_url belum ada pada database versi lama
-        karakterImageCount = 0;
+        moduleCount = 0;
       }
 
       final isComplete = moduleCount >= 20 &&
@@ -441,6 +439,18 @@ class DatabaseHelper {
     } catch (e) {
       debugPrint('DatabaseHelper legacy video check: $e');
     }
+
+    // Tandai migrasi v9 selesai agar cold-start berikutnya melewati 40+ query migrasi
+    try {
+      await db.execute(
+        'CREATE TABLE IF NOT EXISTS _app_meta (key TEXT PRIMARY KEY, value TEXT)',
+      );
+      await db.insert(
+        '_app_meta',
+        {'key': 'seed_v9', 'value': '1'},
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+    } catch (_) {}
   }
 
   /// Migrasi sekali jalan dari skema lama (YouTube & urutan lama) ke kurasi

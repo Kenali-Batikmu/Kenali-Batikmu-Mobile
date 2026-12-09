@@ -787,7 +787,7 @@ class ScanResultSheetContent extends StatelessWidget {
       icon = Icons.replay_rounded;
       title = 'Sedikit Lagi! Belajar Lagi';
       message =
-          'Motif sesuai target ${targetModuleTitle ?? ""}, namun skor $top1Pct% belum melampaui batas kelulusan. Coba foto dengan pencahayaan lebih jelas!';
+          'Motif sesuai target ${targetModuleTitle ?? ""}, namun skor $top1Pct% belum mencapai batas kelulusan. Coba foto dengan pencahayaan lebih jelas!';
     }
 
     return Container(

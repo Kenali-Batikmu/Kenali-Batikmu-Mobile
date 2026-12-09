@@ -422,7 +422,7 @@ class BatikClassifierService {
     }
 
     final threshold = passingScore > 0 ? passingScore / 100.0 : 0.70;
-    final passed = top1.confidence > threshold;
+    final passed = top1.confidence >= threshold;
 
     return BatikScanAnalysis(
       matches: base.matches,

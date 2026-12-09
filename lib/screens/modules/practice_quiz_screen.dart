@@ -85,7 +85,10 @@ class _PracticeQuizScreenState extends State<PracticeQuizScreen>
                   : widget.module.practiceScore!.toDouble())
             : 0.0;
         _evaluatedScore = score;
-        _evaluatedPassed = score > 0.70;
+        final threshold = widget.module.passingScore > 0
+            ? widget.module.passingScore / 100.0
+            : 0.70;
+        _evaluatedPassed = score >= threshold;
         _evaluatedMotifName = widget.module.title.replaceAll('\n', ' ');
       }
       _evaluatedCategory =

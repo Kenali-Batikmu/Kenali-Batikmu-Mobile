@@ -163,7 +163,7 @@ void main() {
 
       // Geser dari Pilar 1 (Sejarah) ke Pilar 2 (Ciri Khas) -> historyDone = true (20%)
       await tester.drag(find.byType(PageView), const Offset(-500, 0));
-      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pumpAndSettle();
       await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 300)));
       await tester.pump();
 
@@ -173,7 +173,7 @@ void main() {
 
       // Geser ke Pilar 3 (Galeri) -> characterDone = true (40%)
       await tester.drag(find.byType(PageView), const Offset(-500, 0));
-      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pumpAndSettle();
       await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 300)));
       await tester.pump();
 
@@ -183,7 +183,7 @@ void main() {
 
       // Geser ke Halaman 4 (Kuis) -> galleryDone = true (60%)
       await tester.drag(find.byType(PageView), const Offset(-500, 0));
-      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pumpAndSettle();
       await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 300)));
       await tester.pump();
 

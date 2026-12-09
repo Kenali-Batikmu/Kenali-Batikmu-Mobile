@@ -10,6 +10,7 @@ class SupabaseService {
   SupabaseService._internal();
 
   bool _isInitialized = false;
+  Future<void>? _initFuture;
   final Map<String, int> _cachedUserIds = {};
   bool get isReady => _isInitialized && SupabaseConfig.isConfigured;
 
@@ -27,8 +28,14 @@ class SupabaseService {
     return id;
   }
 
-  /// Inisialisasi Supabase saat bootstrap aplikasi
-  Future<void> initialize() async {
+  /// Inisialisasi Supabase saat bootstrap aplikasi (idempoten dan non-blocking aman).
+  Future<void> initialize() {
+    if (_isInitialized) return Future.value();
+    _initFuture ??= _runInitialize().whenComplete(() => _initFuture = null);
+    return _initFuture!;
+  }
+
+  Future<void> _runInitialize() async {
     if (!SupabaseConfig.isConfigured) {
       debugPrint('Supabase info: Anon key belum dikonfigurasi. Berjalan dalam mode SQLite lokal.');
       return;
@@ -39,7 +46,7 @@ class SupabaseService {
         url: SupabaseConfig.url,
         // ignore: deprecated_member_use
         anonKey: SupabaseConfig.anonKey,
-      );
+      ).timeout(const Duration(seconds: 4));
       _isInitialized = true;
       debugPrint('Supabase info: Berhasil terhubung ke cloud Supabase (${SupabaseConfig.url})');
     } catch (e) {

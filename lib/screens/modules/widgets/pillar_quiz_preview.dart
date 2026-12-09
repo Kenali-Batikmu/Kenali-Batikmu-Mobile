@@ -413,10 +413,10 @@ class _PillarQuizPreviewState extends State<PillarQuizPreview>
               final bool hasQuizAttempt =
                   module.quizScore != null || module.quizDone;
               final int quizScore = module.quizScore ?? 0;
-              // Nilai <= passingScore (70) adalah Belum Lulus. Wajib > passingScore untuk Lulus.
+              // Nilai >= passingScore (70) dinyatakan Lulus.
               final bool isQuizPassed =
                   (module.quizScore != null &&
-                      module.quizScore! > module.passingScore) ||
+                      module.quizScore! >= module.passingScore) ||
                   (module.quizScore == null && module.quizDone);
 
               return Stack(
@@ -685,10 +685,10 @@ class _PillarQuizPreviewState extends State<PillarQuizPreview>
                   (latestAttempt != null
                       ? (latestAttempt.score * 100).round()
                       : null);
-              // Nilai <= passingScore (70) adalah Belum Lulus. Wajib > passingScore untuk Lulus.
+              // Nilai >= passingScore (70) dinyatakan Lulus.
               final bool isPassed =
                   (practiceScore != null &&
-                      practiceScore > module.passingScore) ||
+                      practiceScore >= module.passingScore) ||
                   (practiceScore == null &&
                       ((latestAttempt?.passed ?? false) ||
                           module.practiceDone));

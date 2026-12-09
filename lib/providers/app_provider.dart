@@ -110,8 +110,10 @@ class AppProvider with ChangeNotifier {
       );
 
       if (user != null) {
-        await moduleProvider.loadUserModuleProgress(user.email, userId: user.id);
-        await quizProvider.loadScanHistories(user.id, userEmail: user.email);
+        await Future.wait([
+          moduleProvider.loadUserModuleProgress(user.email, userId: user.id),
+          quizProvider.loadScanHistories(user.id, userEmail: user.email),
+        ]);
       } else {
         moduleProvider.resetModuleProgressInMemory();
       }
@@ -137,6 +139,7 @@ class AppProvider with ChangeNotifier {
 
   Future<void> _runSyncBackground({bool forceMasterSync = false}) async {
     try {
+      await SupabaseService.instance.initialize();
       // 1. Unggah antrean offline terlebih dahulu ke Supabase
       await processOfflineQueue();
       // 2. Sinkronkan master data dari cloud (dengan guard jeda 24 jam & fingerprint diff)

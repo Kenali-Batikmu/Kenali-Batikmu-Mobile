@@ -108,7 +108,7 @@ void main() {
       expect(mod1Row['history_done'], equals(1));
       expect(mod1Row['progress_percent'], equals(20));
 
-      // Pastikan reload in-memory tetap menjaga progres 20%
+      // Reload in-memory tetap menjaga progres 20%
       await moduleProvider.loadUserModuleProgress(
         'fk.progress@batikmu.id',
         userId: mismatchedCloudUserId,
@@ -116,6 +116,13 @@ void main() {
       final reloaded = moduleProvider.modules.firstWhere((m) => m.id == 1);
       expect(reloaded.historyDone, isTrue);
       expect(reloaded.progressPercent, equals(20));
+
+      // Uji batas KKM inklusif (>= passingScore 70): tepat nilai 70 harus dihitung lulus (+20%)
+      moduleProvider.updateModuleQuizResult(1, 70, true);
+      final after70Quiz = moduleProvider.modules.firstWhere((m) => m.id == 1);
+      expect(after70Quiz.quizDone, isTrue);
+      expect(after70Quiz.quizScore, equals(70));
+      expect(after70Quiz.progressPercent, equals(40));
     });
   });
 }

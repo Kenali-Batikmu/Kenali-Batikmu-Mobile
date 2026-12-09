@@ -295,9 +295,8 @@ class ModuleProvider with ChangeNotifier {
       final old = _modules[index];
       final existingScore = old.quizScore ?? 0;
       final bestScore = score > existingScore ? score : existingScore;
-      final isSuccessful = bestScore > old.passingScore;
       final tempMod = old.copyWith(
-        quizDone: isSuccessful,
+        quizDone: true,
         quizScore: bestScore,
       );
       final int percent = tempMod.calculateProgressPercent();
