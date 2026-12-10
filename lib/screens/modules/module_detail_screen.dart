@@ -79,7 +79,9 @@ class _ModuleDetailScreenState extends State<ModuleDetailScreen> {
               style: AppTheme.satoshi(fontSize: 10, fontWeight: FontWeight.bold, letterSpacing: 1.2, color: AppTheme.primary),
             ),
             Text(
-              'Detail Modul',
+              module.headerTitle,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
               style: AppTheme.satoshi(fontSize: 16, fontWeight: FontWeight.bold),
             ),
           ],
@@ -94,9 +96,18 @@ class _ModuleDetailScreenState extends State<ModuleDetailScreen> {
               clipBehavior: Clip.none,
               onPageChanged: (index) {
                 final provider = context.read<AppProvider>();
-                if (index >= 1) provider.updatePillarProgress(widget.module.id, 'history');
-                if (index >= 2) provider.updatePillarProgress(widget.module.id, 'character');
-                if (index >= 3) provider.updatePillarProgress(widget.module.id, 'gallery');
+                final currentMod = provider.modules.firstWhere(
+                  (m) => m.id == widget.module.id,
+                  orElse: () => widget.module,
+                );
+                final pendingPillars = <String>[
+                  if (index >= 1 && !currentMod.historyDone) 'history',
+                  if (index >= 2 && !currentMod.characterDone) 'character',
+                  if (index >= 3 && !currentMod.galleryDone) 'gallery',
+                ];
+                if (pendingPillars.isNotEmpty) {
+                  provider.updatePillarsProgress(widget.module.id, pendingPillars);
+                }
 
                 setState(() => _activeStep = index);
               },

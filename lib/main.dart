@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_native_splash/flutter_native_splash.dart';
 import 'package:provider/provider.dart';
@@ -14,23 +15,21 @@ import 'providers/theme_provider.dart';
 import 'screens/auth/login_screen.dart';
 import 'screens/dashboard/main_navigation_screen.dart';
 import 'screens/onboarding/onboarding_screen.dart';
+import 'widgets/kb_connectivity_banner.dart';
 
 void main() async {
   final widgetsBinding = WidgetsFlutterBinding.ensureInitialized();
   FlutterNativeSplash.preserve(widgetsBinding: widgetsBinding);
 
-  // Muat konfigurasi kredensial dari .env (tidak di-commit ke Git)
+  // Muat konfigurasi .env dan SharedPreferences secara paralel agar splash tidak tertahan
+  final prefsFuture = SharedPreferences.getInstance();
   await EnvConfig.load();
+  final prefs = await prefsFuture;
 
-  // Inisialisasi Cloud Supabase (jika kredensial dikonfigurasi)
-  try {
-    await SupabaseService.instance.initialize();
-  } catch (e) {
-    debugPrint('Supabase bootstrap info: $e');
-  }
+  // Inisialisasi Cloud Supabase berjalan di latar belakang (non-blocking)
+  unawaited(SupabaseService.instance.initialize());
 
-  // Muat status sesi dan preferensi perangkat
-  final prefs = await SharedPreferences.getInstance();
+  // Baca status sesi dan preferensi perangkat
   final isLoggedIn = prefs.getBool('is_logged_in') ?? false;
   final hasSeenOnboarding = prefs.getBool('has_seen_onboarding') ?? false;
   final savedEmail = prefs.getString('logged_user_email');
@@ -77,14 +76,14 @@ class KenaliBatikmuApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final provider = context.watch<AppProvider>();
-
     return MaterialApp(
       title: 'Kenali Batikmu',
       debugShowCheckedModeBanner: false,
       theme: AppTheme.lightTheme,
-      darkTheme: AppTheme.darkTheme,
-      themeMode: provider.isDarkMode ? ThemeMode.dark : ThemeMode.light,
+      builder: (context, child) {
+        if (child == null) return const SizedBox.shrink();
+        return KbConnectivityOverlay(child: child);
+      },
       home: initialScreen,
     );
   }

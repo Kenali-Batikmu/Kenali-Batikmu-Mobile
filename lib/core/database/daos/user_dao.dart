@@ -8,6 +8,28 @@ class UserDao {
 
   UserDao(this._getDb);
 
+  /// Memetakan email pengguna ke `id` baris `users` di SQLite lokal agar seluruh operasi
+  /// tulis progres/kuis aman terhadap FK walau ID Supabase berbeda dengan ID SQLite lokal.
+  static Future<int> resolveEffectiveUserId(
+    Database db,
+    int fallbackUserId, {
+    String? userEmail,
+  }) async {
+    if (userEmail != null && userEmail.trim().isNotEmpty) {
+      final u = await db.query(
+        'users',
+        columns: ['id'],
+        where: 'LOWER(email) = ?',
+        whereArgs: [userEmail.trim().toLowerCase()],
+        limit: 1,
+      );
+      if (u.isNotEmpty) {
+        return u.first['id'] as int;
+      }
+    }
+    return fallbackUserId;
+  }
+
   /// Cek apakah email terdaftar dalam tabel users
   Future<bool> checkEmailExists(String email) async {
     final clean = email.trim().toLowerCase();
@@ -105,8 +127,10 @@ class UserDao {
 
       if (existing.isNotEmpty) {
         final existingId = existing.first['id'] as int;
-        await db.update('users', data, where: 'LOWER(email) = ?', whereArgs: [cleanEmail]);
-        return id ?? existingId;
+        // Jangan pernah menimpa primary key `id` saat update agar relasi FK lokal tidak rusak
+        final updateData = Map<String, dynamic>.from(data)..remove('id');
+        await db.update('users', updateData, where: 'id = ?', whereArgs: [existingId]);
+        return existingId;
       } else {
         final newId = await db.insert(
           'users',

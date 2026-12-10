@@ -751,39 +751,93 @@ class ScanResultSheetContent extends StatelessWidget {
   }
 
   Widget _buildPracticeStatusBanner(bool isDark, int top1Pct) {
+    final bool isPassed =
+        category == ScanResultCategory.batikInDataset &&
+        isTargetMatched &&
+        isPracticePassed;
+
+    final Color accent;
+    final IconData icon;
+    final String title;
+    final String message;
+
     if (category == ScanResultCategory.notBatik ||
         category == ScanResultCategory.uncertain) {
-      final accent = category == ScanResultCategory.notBatik
+      accent = category == ScanResultCategory.notBatik
           ? _brickRed
           : _goldenYellow;
-      return _buildMessageBanner(
-        isDark: isDark,
-        accent: accent,
-        icon: Icons.assignment_late_outlined,
-        message:
-            'Status Praktikum: Belum Lulus ($top1Pct%). Gambar harus dikenali sebagai motif target dengan skor di atas KKM.',
-      );
+      icon = Icons.menu_book_rounded;
+      title = 'Tetap Semangat! Coba Lagi';
+      message =
+          'Status Praktikum: Belum Lulus ($top1Pct%). Gambar harus dikenali sebagai motif target dengan skor di atas KKM.';
+    } else if (!isTargetMatched) {
+      accent = _brickRed;
+      icon = Icons.warning_amber_rounded;
+      title = 'Motif Belum Sesuai Target';
+      message =
+          practiceFeedback ?? ScanThresholdsConfig.messagePracticeWrongTarget;
+    } else if (isPassed) {
+      accent = _successGreen;
+      icon = Icons.emoji_events_rounded;
+      title = 'Selamat! Praktikum Lulus';
+      message =
+          'Motif sesuai target ${targetModuleTitle ?? ""} dan lulus praktikum ($top1Pct%).';
+    } else {
+      accent = _goldenYellow;
+      icon = Icons.replay_rounded;
+      title = 'Sedikit Lagi! Belajar Lagi';
+      message =
+          'Motif sesuai target ${targetModuleTitle ?? ""}, namun skor $top1Pct% belum mencapai batas kelulusan. Coba foto dengan pencahayaan lebih jelas!';
     }
 
-    if (!isTargetMatched) {
-      return _buildMessageBanner(
-        isDark: isDark,
-        accent: _brickRed,
-        icon: Icons.warning_amber_rounded,
-        message: practiceFeedback ?? ScanThresholdsConfig.messagePracticeWrongTarget,
-      );
-    }
-
-    final statusColor = isPracticePassed ? _successGreen : _goldenYellow;
-    final statusText = isPracticePassed
-        ? 'Selamat! Motif sesuai target ${targetModuleTitle ?? ""} dan lulus praktikum ($top1Pct%).'
-        : 'Motif sesuai target ${targetModuleTitle ?? ""}, namun skor $top1Pct% belum melampaui batas kelulusan. Coba foto dengan pencahayaan lebih jelas!';
-
-    return _buildMessageBanner(
-      isDark: isDark,
-      accent: statusColor,
-      icon: isPracticePassed ? Icons.check_circle_rounded : Icons.info_outline,
-      message: statusText,
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: accent.withValues(alpha: isDark ? 0.18 : 0.11),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: accent.withValues(alpha: 0.55), width: 1.3),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(
+            width: 38,
+            height: 38,
+            decoration: BoxDecoration(
+              color: accent.withValues(alpha: 0.18),
+              shape: BoxShape.circle,
+            ),
+            child: Icon(icon, size: 20, color: accent),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  style: AppTheme.satoshi(
+                    fontSize: 14,
+                    fontWeight: FontWeight.bold,
+                    color: isDark ? Colors.white : _brownDark,
+                  ),
+                ),
+                const SizedBox(height: 3),
+                Text(
+                  message,
+                  style: AppTheme.inter(
+                    fontSize: 12,
+                    height: 1.45,
+                    color: isDark
+                        ? Colors.white.withValues(alpha: 0.9)
+                        : _brownDark,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
     );
   }
 

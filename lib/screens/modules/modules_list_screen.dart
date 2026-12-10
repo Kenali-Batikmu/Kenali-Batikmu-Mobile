@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import '../../core/theme/app_theme.dart';
 import '../../models/app_models.dart';
 import '../../providers/app_provider.dart';
+import '../../widgets/kb_elastic_refresh.dart';
 import '../../widgets/kb_header_bar.dart';
 import '../../widgets/load_more/module_load_more_section.dart';
 import '../profile/profile_screen.dart';
@@ -163,9 +164,15 @@ class _ModulesListScreenState extends State<ModulesListScreen> {
 
             // ── Area scroll: ilustrasi + teks sambutan + daftar modul ikut bergerak ──
             Expanded(
-              child: SingleChildScrollView(
-                controller: _scrollController,
-                padding: const EdgeInsets.only(bottom: 120),
+              child: KbElasticRefresh(
+                topOffset: 10,
+                onRefresh: () => KbElasticRefresh.runAppRefresh(context),
+                child: SingleChildScrollView(
+                  controller: _scrollController,
+                  physics: const BouncingScrollPhysics(
+                    parent: AlwaysScrollableScrollPhysics(),
+                  ),
+                  padding: const EdgeInsets.only(bottom: 120),
                 child: Stack(
                   children: [
                     // Ilustrasi latar (ikut scroll)
@@ -272,6 +279,7 @@ class _ModulesListScreenState extends State<ModulesListScreen> {
                     ),
                   ],
                 ),
+              ),
               ),
             ),
 

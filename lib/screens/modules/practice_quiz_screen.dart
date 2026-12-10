@@ -9,8 +9,10 @@ import 'package:provider/provider.dart';
 
 import '../../core/config/scan_thresholds_config.dart';
 import '../../core/theme/app_theme.dart';
+import '../../core/utils/webp_converter.dart';
 import '../../models/app_models.dart';
 import '../../providers/app_provider.dart';
+import '../../providers/quiz_provider.dart';
 import '../../core/services/classifier_service.dart';
 import '../../widgets/scan_result_sheet.dart';
 
@@ -19,7 +21,7 @@ class PracticeQuizScreen extends StatefulWidget {
   final bool initialShowResult;
   final ScanHistoryModel? historyData;
   final VoidCallback? onClickSound;
-  final VoidCallback? onResultEffect;
+  final void Function(bool passed)? onResultEffect;
   final VoidCallback? onNavigationEffect;
 
   const PracticeQuizScreen({
@@ -85,14 +87,21 @@ class _PracticeQuizScreenState extends State<PracticeQuizScreen>
                   : widget.module.practiceScore!.toDouble())
             : 0.0;
         _evaluatedScore = score;
-        _evaluatedPassed = score > 0.70;
+        _evaluatedPassed = widget.module.practiceDone;
         _evaluatedMotifName = widget.module.title.replaceAll('\n', ' ');
       }
+      final threshold = widget.module.passingScore > 0
+          ? widget.module.passingScore / 100.0
+          : 0.70;
       _evaluatedCategory =
           ScanThresholdsConfig.categorizeFromMappedScore(_evaluatedScore);
       _evaluatedTargetMatched = _evaluatedPassed ||
           (_evaluatedCategory == ScanResultCategory.batikInDataset &&
-              _evaluatedScore > 0.50);
+              _evaluatedScore < threshold);
+      if (!_evaluatedTargetMatched &&
+          _evaluatedCategory == ScanResultCategory.batikInDataset) {
+        _evaluatedFeedback = ScanThresholdsConfig.messagePracticeWrongTarget;
+      }
       _evaluatedMatches = [
         MotifSimilarityMatch(
           motif: BatikMotifModel(
@@ -112,12 +121,25 @@ class _PracticeQuizScreenState extends State<PracticeQuizScreen>
           !kIsWeb) {
         getApplicationDocumentsDirectory()
             .then((docsDir) {
-              final f = File(
-                '${docsDir.path}/practice_mod_${widget.module.id}.jpg',
-              );
-              if (f.existsSync() && mounted) {
+              final prefix = 'practice_mod_${widget.module.id}';
+              final matches = docsDir
+                  .listSync()
+                  .whereType<File>()
+                  .where((f) {
+                    final name = f.uri.pathSegments.isNotEmpty
+                        ? f.uri.pathSegments.last
+                        : '';
+                    return name == '$prefix.webp' ||
+                        name == '$prefix.jpg' ||
+                        name.startsWith('${prefix}_');
+                  })
+                  .toList();
+              if (matches.isNotEmpty && mounted) {
+                matches.sort(
+                  (a, b) => b.lastModifiedSync().compareTo(a.lastModifiedSync()),
+                );
                 setState(() {
-                  _historyImagePath = f.path;
+                  _historyImagePath = matches.first.path;
                 });
               }
             })
@@ -277,7 +299,7 @@ class _PracticeQuizScreenState extends State<PracticeQuizScreen>
     void play() {
       if (!mounted) return;
       try {
-        widget.onResultEffect?.call();
+        widget.onResultEffect?.call(_evaluatedPassed);
       } catch (error, stackTrace) {
         debugPrint('Gagal memulai efek hasil praktikum: $error\n$stackTrace');
       }
@@ -454,26 +476,68 @@ class _PracticeQuizScreenState extends State<PracticeQuizScreen>
         }
 
         final top1 = analysis.top1!;
-        final fitScore = top1.confidence;
+        final fitScore =
+            analysis.targetConfidence ??
+            (analysis.isTargetMatched ? top1.confidence : 0.0);
         final passed = analysis.isPracticePassed;
         final motifName = top1.motifName;
         final matches = buildMotifMatches(analysis.matches, motifs);
 
+        final int intFitScore =
+            (fitScore > 1.0 ? fitScore : fitScore * 100).round().clamp(0, 100);
+        final currentModule = provider.modules
+            .where((m) => m.id == widget.module.id)
+            .firstOrNull;
+        final existingAttempt = provider.scanHistories
+            .where((s) => s.moduleId == widget.module.id && s.scanType == 'kuismu')
+            .firstOrNull;
+        final bool shouldSaveResult = QuizProvider.shouldReplacePracticeResultForState(
+          newScore: intFitScore,
+          newPassed: passed,
+          module: currentModule,
+          existingAttempt: existingAttempt,
+          passingScore: widget.module.passingScore,
+        );
+
         String? savedPermanentPath;
-        if (!kIsWeb) {
+        if (shouldSaveResult && !kIsWeb) {
           try {
             final docsDir = await getApplicationDocumentsDirectory();
-            final permanentFile = File(
-              '${docsDir.path}/practice_mod_${widget.module.id}.jpg',
-            );
-            if (_photoBytes != null) {
-              await permanentFile.writeAsBytes(_photoBytes!, flush: true);
-            } else if (_photo != null && _photo!.existsSync()) {
-              await _photo!.copy(permanentFile.path);
+            final prefix = 'practice_mod_${widget.module.id}';
+            // Hapus file foto praktikum lama milik modul ini & bersihkan cache FileImage lama
+            for (final entity in docsDir.listSync()) {
+              if (entity is File) {
+                final name = entity.uri.pathSegments.isNotEmpty
+                    ? entity.uri.pathSegments.last
+                    : '';
+                if (name == '$prefix.webp' ||
+                    name == '$prefix.jpg' ||
+                    name.startsWith('${prefix}_')) {
+                  PaintingBinding.instance.imageCache.evict(FileImage(entity));
+                  try {
+                    entity.deleteSync();
+                  } catch (_) {}
+                }
+              }
             }
-            savedPermanentPath = permanentFile.path;
-            _historyImagePath = permanentFile.path;
-            _photo = permanentFile;
+            // Konversi foto ke WebP sebelum disimpan ke lokal & dikirim ke server/storage
+            final Uint8List? rawBytes =
+                _photoBytes ??
+                (_photo != null && _photo!.existsSync()
+                    ? await _photo!.readAsBytes()
+                    : null);
+            if (rawBytes != null && rawBytes.isNotEmpty) {
+              final converted = await WebpConverter.convertToWebp(rawBytes);
+              // Gunakan nama unik bertimestamp agar Flutter ImageCache selalu memuat foto terbaru
+              final permanentFile = File(
+                '${docsDir.path}/${prefix}_${DateTime.now().millisecondsSinceEpoch}.${converted.extension}',
+              );
+              await permanentFile.writeAsBytes(converted.bytes, flush: true);
+              savedPermanentPath = permanentFile.path;
+              _historyImagePath = permanentFile.path;
+              _photo = permanentFile;
+              _photoBytes = converted.bytes;
+            }
           } catch (e) {
             debugPrint('Gagal menyimpan file permanen praktikum: $e');
           }
@@ -481,12 +545,14 @@ class _PracticeQuizScreenState extends State<PracticeQuizScreen>
 
         if (!mounted) return;
 
-        provider.savePracticeResult(
-          widget.module.id,
-          fitScore,
-          passed,
-          imagePath: savedPermanentPath ?? _photo?.path,
-        );
+        if (shouldSaveResult) {
+          provider.savePracticeResult(
+            widget.module.id,
+            fitScore,
+            passed,
+            imagePath: savedPermanentPath ?? _photo?.path,
+          );
+        }
 
         setState(() {
           _isAnalyzing = false;
@@ -713,7 +779,9 @@ class _PracticeQuizScreenState extends State<PracticeQuizScreen>
               ),
             ),
             Text(
-              'Detail Modul - Kuis Praktikum',
+              '${widget.module.headerTitle} - Kuis Praktikum',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
               style: AppTheme.satoshi(
                 fontSize: 16,
                 fontWeight: FontWeight.bold,
@@ -1131,7 +1199,9 @@ class _PracticeQuizScreenState extends State<PracticeQuizScreen>
               ),
             ),
             Text(
-              'Hasil Penilaian Praktikum',
+              '${widget.module.headerTitle} - Hasil Praktikum',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
               style: AppTheme.satoshi(
                 fontSize: 16,
                 fontWeight: FontWeight.bold,

@@ -1,6 +1,10 @@
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:batikmu/core/config/scan_thresholds_config.dart';
+import 'package:batikmu/core/services/classifier_service.dart';
+import 'package:batikmu/core/utils/webp_converter.dart';
+import 'package:batikmu/providers/quiz_provider.dart';
 import 'package:batikmu/models/app_models.dart';
 import 'package:batikmu/widgets/scan_result_sheet.dart';
 import '../test_helper.dart';
@@ -251,6 +255,193 @@ void main() {
       expect(find.text(ScanThresholdsConfig.messagePracticeWrongTarget), findsOneWidget);
       expect(find.text('Top 5 Kemiripan Motif'), findsOneWidget);
       expect(find.text('Peringkat 5 Motif Terdekat'), findsOneWidget);
+    });
+  });
+
+  group('Ekstraksi Skor Target Modul dari Top-5', () {
+    final top5Sample = [
+      BatikClassificationResult(
+        classIndex: 6,
+        label: 'batik_mega_mendung',
+        motifName: 'Batik Mega Mendung',
+        confidence: 0.95,
+        rawScore: 0.52,
+        motifId: 7,
+      ),
+      BatikClassificationResult(
+        classIndex: 0,
+        label: 'batik_betawi',
+        motifName: 'Batik Betawi',
+        confidence: 0.24,
+        rawScore: 0.20,
+        motifId: 1,
+      ),
+    ];
+
+    test('Mengambil skor milik motif target dari Top-5 jika ada (bukan skor #1 motif lain)', () {
+      final score = BatikClassifierService.resolveTargetConfidenceInMatches(
+        top5Sample,
+        category: ScanResultCategory.batikInDataset,
+        targetMotifId: 1,
+        targetMotifSlug: 'batik_betawi',
+        targetModuleTitle: 'Batik Betawi',
+      );
+      expect(score, closeTo(0.24, 1e-6));
+    });
+
+    test('Mengembalikan 0.0 jika motif target tidak masuk Top-5', () {
+      final score = BatikClassifierService.resolveTargetConfidenceInMatches(
+        top5Sample,
+        category: ScanResultCategory.batikInDataset,
+        targetMotifId: 9,
+        targetMotifSlug: 'batik_parang',
+        targetModuleTitle: 'Batik Parang',
+      );
+      expect(score, equals(0.0));
+    });
+
+    test('Mengembalikan 0.0 jika hasil berstatus Bukan Batik', () {
+      final score = BatikClassifierService.resolveTargetConfidenceInMatches(
+        top5Sample,
+        category: ScanResultCategory.notBatik,
+        targetMotifId: 1,
+        targetMotifSlug: 'batik_betawi',
+        targetModuleTitle: 'Batik Betawi',
+      );
+      expect(score, equals(0.0));
+    });
+  });
+
+  group('WebpConverter', () {
+    test('Mendeteksi header biner RIFF....WEBP secara akurat', () {
+      final validWebp = Uint8List.fromList([
+        0x52, 0x49, 0x46, 0x46, // RIFF
+        0x24, 0x00, 0x00, 0x00,
+        0x57, 0x45, 0x42, 0x50, // WEBP
+        0x56, 0x50, 0x38, 0x20,
+      ]);
+      final jpegHeader = Uint8List.fromList([0xFF, 0xD8, 0xFF, 0xE0, 0, 1, 2, 3, 4, 5, 6, 7]);
+
+      expect(WebpConverter.isWebpBytes(validWebp), isTrue);
+      expect(WebpConverter.isWebpBytes(jpegHeader), isFalse);
+    });
+
+    test('convertToWebp mempertahankan bytes yang sudah berformat WebP tanpa re-encode', () async {
+      final validWebp = Uint8List.fromList([
+        0x52, 0x49, 0x46, 0x46,
+        0x24, 0x00, 0x00, 0x00,
+        0x57, 0x45, 0x42, 0x50,
+      ]);
+      final res = await WebpConverter.convertToWebp(validWebp);
+      expect(res.isWebp, isTrue);
+      expect(res.extension, equals('webp'));
+      expect(res.mimeType, equals('image/webp'));
+      expect(res.bytes, equals(validWebp));
+    });
+
+    test('convertToWebp fallback aman di test host tanpa plugin native', () async {
+      final sample = Uint8List.fromList([0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3, 4]);
+      final res = await WebpConverter.convertToWebp(sample);
+      expect(res.bytes, equals(sample));
+      expect(res.extension, equals('jpg'));
+    });
+  });
+
+  group('Best Score Retention Kuis Praktikum', () {
+    test('Percobaan pertama selalu disimpan termasuk skor 0', () {
+      expect(
+        QuizProvider.shouldReplacePracticeResult(
+          newScore: 0,
+          newPassed: false,
+          existingScore: null,
+          existingPassed: false,
+          hasExistingAttempt: false,
+        ),
+        isTrue,
+      );
+    });
+
+    test('Skor lebih kecil atau sama (40 -> 20) tidak menimpa nilai & foto lama', () {
+      expect(
+        QuizProvider.shouldReplacePracticeResult(
+          newScore: 20,
+          newPassed: false,
+          existingScore: 40,
+          existingPassed: false,
+          hasExistingAttempt: true,
+        ),
+        isFalse,
+      );
+      expect(
+        QuizProvider.shouldReplacePracticeResult(
+          newScore: 40,
+          newPassed: false,
+          existingScore: 40,
+          existingPassed: false,
+          hasExistingAttempt: true,
+        ),
+        isFalse,
+      );
+    });
+
+    test('Skor lebih tinggi (40 -> 65 atau 40 -> 85) menimpa nilai & foto lama', () {
+      expect(
+        QuizProvider.shouldReplacePracticeResult(
+          newScore: 65,
+          newPassed: false,
+          existingScore: 40,
+          existingPassed: false,
+          hasExistingAttempt: true,
+        ),
+        isTrue,
+      );
+      expect(
+        QuizProvider.shouldReplacePracticeResult(
+          newScore: 85,
+          newPassed: true,
+          existingScore: 40,
+          existingPassed: false,
+          hasExistingAttempt: true,
+        ),
+        isTrue,
+      );
+    });
+
+    test('Yang sudah lulus (80) tidak tertimpa oleh nilai lebih rendah (75) atau gagal (90)', () {
+      expect(
+        QuizProvider.shouldReplacePracticeResult(
+          newScore: 75,
+          newPassed: true,
+          existingScore: 80,
+          existingPassed: true,
+          hasExistingAttempt: true,
+        ),
+        isFalse,
+      );
+      expect(
+        QuizProvider.shouldReplacePracticeResult(
+          newScore: 90,
+          newPassed: false,
+          existingScore: 80,
+          existingPassed: true,
+          hasExistingAttempt: true,
+        ),
+        isFalse,
+      );
+    });
+
+    test('Nilai lama berstatus Belum Sesuai (80, passed=false) dapat langsung di-replace oleh scan baru (55, passed=false)', () {
+      expect(
+        QuizProvider.shouldReplacePracticeResult(
+          newScore: 55,
+          newPassed: false,
+          existingScore: 80,
+          existingPassed: false,
+          hasExistingAttempt: true,
+          passingScore: 70,
+        ),
+        isTrue,
+      );
     });
   });
 }

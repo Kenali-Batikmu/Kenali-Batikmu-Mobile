@@ -79,6 +79,7 @@ class AuthProvider with ChangeNotifier {
           }
         } else {
           // Coba ambil dari cloud Supabase jika terhubung
+          await SupabaseService.instance.initialize();
           final supaUser = await SupabaseService.instance.getUserByEmail(cleanEmail);
           if (supaUser != null) {
             _currentUser = UserModel.fromMap(supaUser);
@@ -176,6 +177,7 @@ class AuthProvider with ChangeNotifier {
     Map<String, dynamic>? userRecord;
 
     // 1. Jika terhubung ke Cloud Supabase: Utamakan cek ke Server (Single Source of Truth)
+    await SupabaseService.instance.initialize();
     if (SupabaseService.instance.isReady) {
       final supaUser = await SupabaseService.instance.getUserByEmail(cleanEmail);
       if (supaUser != null) {
@@ -426,6 +428,7 @@ class AuthProvider with ChangeNotifier {
       await prefs.setBool('is_logged_in', false);
       await prefs.remove('logged_user_email');
     } catch (_) {}
+    SupabaseService.instance.clearUserIdCache();
     _currentUser = null;
     notifyListeners();
   }
@@ -457,6 +460,7 @@ class AuthProvider with ChangeNotifier {
       final raw = (dbUser['name'] as String? ?? '').trim();
       if (raw.isNotEmpty) recipientName = raw;
     } else {
+      await SupabaseService.instance.initialize();
       final supaUser = await SupabaseService.instance.getUserByEmail(cleanEmail);
       if (supaUser != null) {
         isRegistered = true;
