@@ -28,8 +28,14 @@ class AppProvider with ChangeNotifier {
   bool get isLoading => authProvider.isLoading;
   String? get errorMessage => authProvider.errorMessage;
   String? get resetTargetEmail => authProvider.resetTargetEmail;
+  @visibleForTesting
   String? get activeResetOtp => authProvider.activeResetOtp;
+  @visibleForTesting
   bool get hasActiveResetOtp => authProvider.hasActiveResetOtp;
+  String? get pendingRegistrationEmail => authProvider.pendingRegistrationEmail;
+  bool get hasPendingRegistration => authProvider.hasPendingRegistration;
+  @visibleForTesting
+  String? get activeRegistrationOtp => authProvider.activeRegistrationOtp;
 
   // Delegasi Getters Modul & Kurikulum
   List<ModuleModel> get modules => moduleProvider.modules;
@@ -50,9 +56,13 @@ class AppProvider with ChangeNotifier {
   Future<void>? _initFuture;
   Future<void>? _syncFuture;
 
-  AppProvider({bool initialIsLoggedIn = false, String? initialEmail}) {
+  AppProvider({
+    bool initialIsLoggedIn = false,
+    String? initialEmail,
+    @visibleForTesting AuthProvider? authProviderOverride,
+  }) {
     themeProvider = ThemeProvider();
-    authProvider = AuthProvider();
+    authProvider = authProviderOverride ?? AuthProvider();
     moduleProvider = ModuleProvider();
     quizProvider = QuizProvider();
     syncProvider = SyncProvider();
@@ -193,6 +203,37 @@ class AppProvider with ChangeNotifier {
     return success;
   }
 
+  Future<EmailSendResult> requestRegistrationOtp({
+    required String name,
+    required String email,
+    required String password,
+  }) =>
+      authProvider.requestRegistrationOtp(
+        name: name,
+        email: email,
+        password: password,
+      );
+
+  Future<EmailSendResult> resendRegistrationOtp() =>
+      authProvider.resendRegistrationOtp();
+
+  Future<bool> verifyRegistrationOtpAndCreateAccount(String inputOtp) async {
+    final success = await authProvider.verifyRegistrationOtpAndCreateAccount(inputOtp);
+    if (success && currentUser != null) {
+      moduleProvider.resetModuleProgressInMemory();
+      await moduleProvider.loadUserModuleProgress(
+        currentUser!.email,
+        userId: currentUser!.id,
+      );
+      quizProvider.clearHistories();
+      notifyListeners();
+    }
+    return success;
+  }
+
+  void clearPendingRegistration() => authProvider.clearPendingRegistration();
+
+  @visibleForTesting
   Future<bool> register(String name, String email, String password) async {
     final success = await authProvider.register(name, email, password);
     if (success) {

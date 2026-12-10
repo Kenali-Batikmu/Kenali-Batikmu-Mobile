@@ -6,6 +6,7 @@ class UserModel {
   final String email;
   final String? phone;
   final String? profileImagePath;
+  final bool isVerified;
   final String? createdAt;
 
   UserModel({
@@ -14,8 +15,23 @@ class UserModel {
     required this.email,
     this.phone,
     this.profileImagePath,
+    this.isVerified = true,
     this.createdAt,
   });
+
+  /// Mengonversi nilai boolean/integer is_verified dari SQLite maupun Supabase.
+  /// Nilai null pada data lama otomatis dianggap terverifikasi (true).
+  static bool parseIsVerified(dynamic value, {bool defaultValue = true}) {
+    if (value == null) return defaultValue;
+    if (value is bool) return value;
+    if (value is num) return value != 0;
+    if (value is String) {
+      final normalized = value.trim().toLowerCase();
+      if (normalized == 'false' || normalized == '0') return false;
+      if (normalized == 'true' || normalized == '1') return true;
+    }
+    return defaultValue;
+  }
 
   factory UserModel.fromMap(Map<String, dynamic> map) {
     return UserModel(
@@ -24,6 +40,7 @@ class UserModel {
       email: map['email'] as String,
       phone: map['phone'] as String?,
       profileImagePath: map['profile_image_path'] as String?,
+      isVerified: parseIsVerified(map['is_verified']),
       createdAt: map['created_at'] as String?,
     );
   }
@@ -34,6 +51,7 @@ class UserModel {
     String? email,
     String? phone,
     String? profileImagePath,
+    bool? isVerified,
     String? createdAt,
   }) {
     return UserModel(
@@ -42,6 +60,7 @@ class UserModel {
       email: email ?? this.email,
       phone: phone ?? this.phone,
       profileImagePath: profileImagePath ?? this.profileImagePath,
+      isVerified: isVerified ?? this.isVerified,
       createdAt: createdAt ?? this.createdAt,
     );
   }

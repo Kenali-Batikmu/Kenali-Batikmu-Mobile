@@ -323,6 +323,50 @@ EMAILJS_PUBLIC_KEY=pub_qc_test
         isNot(contains(secretOtp)),
         reason: 'Kode OTP rahasia tidak boleh dibocorkan pada pesan error klien',
       );
+      expect(result.isDemoSimulated, isFalse);
+    });
+
+    test('sendRegistrationOtp wajib fail-closed saat belum dikonfigurasi (tanpa simulasi)', () async {
+      final result = await EmailService.sendRegistrationOtp(
+        recipientEmail: 'baru@batikmu.id',
+        recipientName: 'Pengguna Baru',
+        otpCode: '482910',
+      );
+
+      expect(result.isSuccess, isFalse);
+      expect(result.isDemoSimulated, isFalse);
+      expect(result.message, isNot(contains('482910')));
+    });
+
+    test('sendRegistrationOtp mengirim purpose registrasi & mendukung template khusus opsional', () async {
+      EnvConfig.loadFromString('''
+EMAILJS_SERVICE_ID=srv_qc_test
+EMAILJS_TEMPLATE_ID=tpl_default
+EMAILJS_REGISTER_TEMPLATE_ID=tpl_register_only
+EMAILJS_PUBLIC_KEY=pub_qc_test
+''');
+
+      Map<String, dynamic>? capturedJson;
+      final result = await HttpOverrides.runZoned(
+        () => EmailService.sendRegistrationOtp(
+          recipientEmail: 'baru@batikmu.id',
+          recipientName: 'Pengguna Baru',
+          otpCode: '654321',
+        ),
+        createHttpClient: (_) => _MockHttpClient((method, uri, headers, body) async {
+          capturedJson = jsonDecode(body) as Map<String, dynamic>;
+          return const _MockHttpReply(200, 'OK');
+        }),
+      );
+
+      expect(result.isSuccess, isTrue);
+      expect(result.isDemoSimulated, isFalse);
+      expect(capturedJson?['template_id'], equals('tpl_register_only'));
+      expect(capturedJson?['template_params']['otp_code'], equals('654321'));
+      expect(
+        capturedJson?['template_params']['purpose'],
+        equals('Verifikasi Pendaftaran Akun'),
+      );
     });
   });
 

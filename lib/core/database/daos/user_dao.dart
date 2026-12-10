@@ -97,6 +97,7 @@ class UserDao {
     required String passwordHash,
     String? phone,
     String? profileImagePath,
+    bool isVerified = true,
   }) async {
     final db = await _getDb();
     if (db == null) return -1;
@@ -109,6 +110,7 @@ class UserDao {
         'phone': phone?.trim(),
         'password_hash': passwordHash,
         'profile_image_path': profileImagePath,
+        'is_verified': isVerified ? 1 : 0,
         'created_at': now,
         'updated_at': now,
       };

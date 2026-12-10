@@ -102,7 +102,7 @@ class DatabaseHelper {
 
     return await openDatabase(
       path,
-      version: 9,
+      version: 10,
       onCreate: _createDB,
       onUpgrade: (db, oldVersion, newVersion) async {
         if (oldVersion < 3) {
@@ -127,7 +127,7 @@ class DatabaseHelper {
         bool seedReady = false;
         try {
           final meta = await db.rawQuery(
-            "SELECT value FROM _app_meta WHERE key = 'seed_v9' LIMIT 1",
+            "SELECT value FROM _app_meta WHERE key = 'seed_v10' LIMIT 1",
           );
           seedReady = meta.isNotEmpty && meta.first['value'] == '1';
         } catch (_) {
@@ -313,6 +313,13 @@ class DatabaseHelper {
   }
 
   Future<void> _ensureSeedData(Database db) async {
+    // Pastikan kolom is_verified tersedia di tabel users (akun lama otomatis terverifikasi)
+    try {
+      await db.execute('ALTER TABLE users ADD COLUMN is_verified INTEGER NOT NULL DEFAULT 1');
+    } catch (_) {
+      // Kolom sudah ada
+    }
+
     // Pastikan kolom is_synced tersedia di tabel transaksi lokal untuk antrean offline
     for (var table in ['quiz_attempts', 'scans', 'user_module_progress']) {
       try {
@@ -440,14 +447,14 @@ class DatabaseHelper {
       debugPrint('DatabaseHelper legacy video check: $e');
     }
 
-    // Tandai migrasi v9 selesai agar cold-start berikutnya melewati 40+ query migrasi
+    // Tandai migrasi v10 selesai agar cold-start berikutnya melewati 40+ query migrasi
     try {
       await db.execute(
         'CREATE TABLE IF NOT EXISTS _app_meta (key TEXT PRIMARY KEY, value TEXT)',
       );
       await db.insert(
         '_app_meta',
-        {'key': 'seed_v9', 'value': '1'},
+        {'key': 'seed_v10', 'value': '1'},
         conflictAlgorithm: ConflictAlgorithm.replace,
       );
     } catch (_) {}
@@ -539,6 +546,7 @@ class DatabaseHelper {
         email TEXT NOT NULL UNIQUE,
         phone TEXT,
         password_hash TEXT NOT NULL,
+        is_verified INTEGER NOT NULL DEFAULT 1,
         failed_attempts INTEGER DEFAULT 0,
         lockout_until TEXT,
         profile_image_path TEXT,
@@ -801,6 +809,7 @@ class DatabaseHelper {
     required String passwordHash,
     String? phone,
     String? profileImagePath,
+    bool isVerified = true,
   }) =>
       userDao.insertUser(
         id: id,
@@ -809,6 +818,7 @@ class DatabaseHelper {
         passwordHash: passwordHash,
         phone: phone,
         profileImagePath: profileImagePath,
+        isVerified: isVerified,
       );
   Future<bool> updateUserProfile({
     required int userId,

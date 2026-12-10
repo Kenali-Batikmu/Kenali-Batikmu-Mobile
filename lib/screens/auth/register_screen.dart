@@ -1,10 +1,13 @@
+import 'dart:async';
 import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../core/theme/app_theme.dart';
 import '../../providers/app_provider.dart';
+import '../../providers/auth_provider.dart';
 import '../dashboard/main_navigation_screen.dart';
 import '../legal/terms_and_privacy_screen.dart';
+import 'widgets/otp_verification_step.dart';
 
 class RegisterScreen extends StatefulWidget {
   const RegisterScreen({super.key});
@@ -14,6 +17,8 @@ class RegisterScreen extends StatefulWidget {
 }
 
 class _RegisterScreenState extends State<RegisterScreen> {
+  static const int _otpLength = 6;
+
   final _nameController = TextEditingController();
   final _emailController = TextEditingController();
   final _passwordController = TextEditingController();
@@ -21,55 +26,181 @@ class _RegisterScreenState extends State<RegisterScreen> {
   bool _agreeToTerms = false;
   final _formKey = GlobalKey<FormState>();
 
+  int _currentStep = 0; // 0: Form Pendaftaran, 1: Verifikasi OTP 6-digit
+  final List<TextEditingController> _otpControllers =
+      List.generate(_otpLength, (_) => TextEditingController());
+  final List<FocusNode> _otpFocusNodes =
+      List.generate(_otpLength, (_) => FocusNode());
+
+  Timer? _countdownTimer;
+  int _resendSeconds = 60;
+  bool _canResend = false;
+  String? _deliveryNotice;
+
   @override
   void dispose() {
     _nameController.dispose();
     _emailController.dispose();
     _passwordController.dispose();
+    for (final c in _otpControllers) {
+      c.dispose();
+    }
+    for (final fn in _otpFocusNodes) {
+      fn.dispose();
+    }
+    _countdownTimer?.cancel();
     super.dispose();
   }
 
-  void _handleRegister() async {
+  void _startResendTimer() {
+    _countdownTimer?.cancel();
+    setState(() {
+      _resendSeconds = 60;
+      _canResend = false;
+    });
+
+    _countdownTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+      if (!mounted) {
+        timer.cancel();
+        return;
+      }
+      if (_resendSeconds > 1) {
+        setState(() => _resendSeconds--);
+      } else {
+        timer.cancel();
+        setState(() => _canResend = true);
+      }
+    });
+  }
+
+  void _showSnack(String message, {required Color backgroundColor}) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          message,
+          style: AppTheme.plusJakartaSans(color: Colors.white),
+        ),
+        backgroundColor: backgroundColor,
+        behavior: SnackBarBehavior.floating,
+      ),
+    );
+  }
+
+  Future<void> _handleRegister() async {
     if (!_formKey.currentState!.validate()) return;
 
     if (!_agreeToTerms) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            'Silakan centang persetujuan Syarat & Kebijakan Privasi terlebih dahulu',
-            style: AppTheme.plusJakartaSans(color: Colors.white),
-          ),
-          backgroundColor: AppTheme.error,
-        ),
+      _showSnack(
+        'Silakan centang persetujuan Syarat & Kebijakan Privasi terlebih dahulu',
+        backgroundColor: AppTheme.error,
       );
       return;
     }
 
+    FocusScope.of(context).unfocus();
     final provider = Provider.of<AppProvider>(context, listen: false);
-    final success = await provider.register(
-      _nameController.text,
-      _emailController.text,
-      _passwordController.text,
+    final result = await provider.requestRegistrationOtp(
+      name: _nameController.text,
+      email: _emailController.text,
+      password: _passwordController.text,
     );
 
     if (!mounted) return;
 
+    if (result.isSuccess) {
+      for (final c in _otpControllers) {
+        c.clear();
+      }
+      final targetEmail = _emailController.text.trim();
+      setState(() {
+        _deliveryNotice = 'Kode verifikasi 6-digit telah dikirim ke $targetEmail';
+        _currentStep = 1;
+      });
+      _startResendTimer();
+      _showSnack(
+        'Kode verifikasi dikirim ke $targetEmail',
+        backgroundColor: const Color(0xFFC07F35),
+      );
+      Future.delayed(const Duration(milliseconds: 300), () {
+        if (mounted) _otpFocusNodes[0].requestFocus();
+      });
+    } else {
+      _showSnack(
+        provider.errorMessage ?? result.message,
+        backgroundColor: AppTheme.error,
+      );
+    }
+  }
+
+  Future<void> _handleResendOtp() async {
+    final provider = Provider.of<AppProvider>(context, listen: false);
+    if (provider.isLoading) return;
+
+    final result = await provider.resendRegistrationOtp();
+    if (!mounted) return;
+
+    if (result.isSuccess) {
+      for (final c in _otpControllers) {
+        c.clear();
+      }
+      final targetEmail = _emailController.text.trim();
+      setState(() {
+        _deliveryNotice = 'Kode verifikasi baru telah dikirim ke $targetEmail';
+      });
+      _startResendTimer();
+      _showSnack(
+        'Kode verifikasi baru telah dikirim ke $targetEmail',
+        backgroundColor: const Color(0xFFC07F35),
+      );
+      Future.delayed(const Duration(milliseconds: 200), () {
+        if (mounted) _otpFocusNodes[0].requestFocus();
+      });
+    } else {
+      _showSnack(
+        provider.errorMessage ?? result.message,
+        backgroundColor: AppTheme.error,
+      );
+    }
+  }
+
+  Future<void> _handleVerifyOtp() async {
+    final provider = Provider.of<AppProvider>(context, listen: false);
+    if (provider.isLoading) return;
+
+    final enteredOtp = _otpControllers.map((c) => c.text).join();
+    if (enteredOtp.length < _otpLength) {
+      _showSnack(
+        'Silakan masukkan $_otpLength-digit kode verifikasi lengkap.',
+        backgroundColor: AppTheme.warning,
+      );
+      return;
+    }
+
+    FocusScope.of(context).unfocus();
+    final success = await provider.verifyRegistrationOtpAndCreateAccount(enteredOtp);
+    if (!mounted) return;
+
     if (success) {
+      _countdownTimer?.cancel();
       Navigator.of(context).pushAndRemoveUntil(
         MaterialPageRoute(builder: (_) => const MainNavigationScreen()),
         (route) => false,
       );
     } else {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            provider.errorMessage ?? 'Gagal membuat akun',
-            style: AppTheme.plusJakartaSans(color: Colors.white),
-          ),
-          backgroundColor: AppTheme.error,
-        ),
+      _showSnack(
+        provider.errorMessage ?? 'Kode verifikasi salah.',
+        backgroundColor: AppTheme.error,
       );
     }
+  }
+
+  void _backToFormStep() {
+    _countdownTimer?.cancel();
+    Provider.of<AppProvider>(context, listen: false).clearPendingRegistration();
+    setState(() {
+      _currentStep = 0;
+      _deliveryNotice = null;
+    });
   }
 
   @override
@@ -78,7 +209,14 @@ class _RegisterScreenState extends State<RegisterScreen> {
     final viewInsetsBottom = MediaQuery.viewInsetsOf(context).bottom;
     final bottomPadding = MediaQuery.paddingOf(context).bottom;
 
-    return Scaffold(
+    return PopScope(
+      canPop: _currentStep == 0,
+      onPopInvokedWithResult: (didPop, result) {
+        if (!didPop && _currentStep > 0) {
+          _backToFormStep();
+        }
+      },
+      child: Scaffold(
       resizeToAvoidBottomInset: false,
       backgroundColor: const Color(0xFFFBF8F3),
       body: SizedBox.expand(
@@ -172,15 +310,21 @@ class _RegisterScreenState extends State<RegisterScreen> {
                             color: const Color(0xFF7D6C5D).withValues(alpha: 0.4),
                           ),
                         ),
-                        Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 14),
-                          child: Text(
-                            'K E N A L I   B A T I K M U',
-                            style: AppTheme.plusJakartaSans(
-                              fontSize: 11,
-                              fontWeight: FontWeight.bold,
-                              letterSpacing: 2.8,
-                              color: const Color(0xFF4A3828),
+                        Flexible(
+                          flex: 2,
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 10),
+                            child: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: Text(
+                                'K E N A L I   B A T I K M U',
+                                style: AppTheme.plusJakartaSans(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.bold,
+                                  letterSpacing: 2.8,
+                                  color: const Color(0xFF4A3828),
+                                ),
+                              ),
                             ),
                           ),
                         ),
@@ -326,7 +470,25 @@ class _RegisterScreenState extends State<RegisterScreen> {
                               ),
                             ],
                           ),
-                          child: Column(
+                          child: _currentStep == 1
+                              ? OtpVerificationStep(
+                                  otpLength: _otpLength,
+                                  title: 'Verifikasi Email',
+                                  subtitle: 'Langkah 2 dari 2',
+                                  email: _emailController.text,
+                                  otpControllers: _otpControllers,
+                                  otpFocusNodes: _otpFocusNodes,
+                                  onVerifyOtp: _handleVerifyOtp,
+                                  onResendOtp: _handleResendOtp,
+                                  onChangeEmail: _backToFormStep,
+                                  resendSeconds: _resendSeconds,
+                                  canResend: _canResend,
+                                  isLoading: provider.isLoading,
+                                  deliveryNotice: _deliveryNotice,
+                                  verifyButtonText: 'Verifikasi & Buat Akun',
+                                  changeEmailText: 'Ubah Data / Email',
+                                )
+                              : Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               // Label Nama Lengkap
@@ -436,7 +598,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
                                   if (value == null || value.trim().isEmpty) {
                                     return 'Email tidak boleh kosong';
                                   }
-                                  if (!RegExp(r'^[^@]+@[^@]+\.[^@]+').hasMatch(value)) {
+                                  if (!AuthProvider.isValidEmailFormat(value)) {
                                     return 'Format email tidak valid';
                                   }
                                   return null;
@@ -667,25 +829,32 @@ class _RegisterScreenState extends State<RegisterScreen> {
                                                     strokeWidth: 2.2,
                                                   ),
                                                 )
-                                              : Row(
-                                                  mainAxisAlignment: MainAxisAlignment.center,
-                                                  children: [
-                                                    const Icon(
-                                                      Icons.person_add_rounded,
-                                                      size: 20,
-                                                      color: Colors.white,
+                                              : Padding(
+                                                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                                                  child: FittedBox(
+                                                    fit: BoxFit.scaleDown,
+                                                    child: Row(
+                                                      mainAxisAlignment: MainAxisAlignment.center,
+                                                      mainAxisSize: MainAxisSize.min,
+                                                      children: [
+                                                        const Icon(
+                                                          Icons.person_add_rounded,
+                                                          size: 20,
+                                                          color: Colors.white,
+                                                        ),
+                                                        const SizedBox(width: 8),
+                                                        Text(
+                                                          'Daftar Sekarang',
+                                                          style: AppTheme.plusJakartaSans(
+                                                            fontSize: 16,
+                                                            fontWeight: FontWeight.bold,
+                                                            color: Colors.white,
+                                                            letterSpacing: 0.3,
+                                                          ),
+                                                        ),
+                                                      ],
                                                     ),
-                                                    const SizedBox(width: 8),
-                                                    Text(
-                                                      'Daftar Sekarang',
-                                                      style: AppTheme.plusJakartaSans(
-                                                        fontSize: 16,
-                                                        fontWeight: FontWeight.bold,
-                                                        color: Colors.white,
-                                                        letterSpacing: 0.3,
-                                                      ),
-                                                    ),
-                                                  ],
+                                                  ),
                                                 ),
                                         ],
                                       ),
@@ -703,8 +872,11 @@ class _RegisterScreenState extends State<RegisterScreen> {
                     const SizedBox(height: 24),
 
                     // Tautan Kembali ke Login
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
+                    Wrap(
+                      alignment: WrapAlignment.center,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      spacing: 2,
+                      runSpacing: 4,
                       children: [
                         Text(
                           'Sudah punya akun? ',
@@ -789,6 +961,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
       ),
     ),
   ],
+),
 ),
 ),
 );

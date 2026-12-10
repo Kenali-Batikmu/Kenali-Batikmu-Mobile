@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../../../core/theme/app_theme.dart';
+import '../../../providers/auth_provider.dart';
 
 /// Langkah 1: Input Alamat Email untuk pengiriman kode OTP pemulihan kata sandi
 class ForgotPasswordStep1Email extends StatelessWidget {
@@ -123,7 +124,7 @@ class ForgotPasswordStep1Email extends StatelessWidget {
               if (value == null || value.trim().isEmpty) {
                 return 'Email tidak boleh kosong';
               }
-              if (!RegExp(r'^[^@]+@[^@]+\.[^@]+').hasMatch(value.trim())) {
+              if (!AuthProvider.isValidEmailFormat(value)) {
                 return 'Format email tidak valid';
               }
               return null;

@@ -4,6 +4,12 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../config/supabase_config.dart';
 import '../utils/webp_converter.dart';
 
+enum EmailRegistrationStatus {
+  available,
+  alreadyRegistered,
+  unavailable,
+}
+
 /// Layanan integrasi Cloud Supabase
 /// Menangani sinkronisasi data pengguna, modul, dan kuis secara non-blocking
 class SupabaseService {
@@ -63,12 +69,33 @@ class SupabaseService {
     }
   }
 
+  /// Memeriksa ketersediaan email di server Supabase sambil membedakan
+  /// antara email belum terdaftar vs kegagalan jaringan.
+  Future<EmailRegistrationStatus> checkEmailRegistrationStatus(String email) async {
+    if (!isReady || client == null) return EmailRegistrationStatus.unavailable;
+    try {
+      final res = await client!
+          .from('users')
+          .select('id')
+          .eq('email', email.trim().toLowerCase())
+          .maybeSingle()
+          .timeout(const Duration(seconds: 8));
+      return res != null
+          ? EmailRegistrationStatus.alreadyRegistered
+          : EmailRegistrationStatus.available;
+    } catch (e) {
+      debugPrint('Supabase checkEmailRegistrationStatus error: $e');
+      return EmailRegistrationStatus.unavailable;
+    }
+  }
+
   /// Sinkronisasi akun baru ke tabel users Supabase
   Future<bool> registerUser({
     required String name,
     required String email,
     required String passwordHash,
     String? phone,
+    bool isVerified = true,
   }) async {
     if (!isReady || client == null) return false;
     try {
@@ -78,6 +105,7 @@ class SupabaseService {
         'email': email.trim().toLowerCase(),
         'phone': phone?.trim(),
         'password_hash': passwordHash,
+        'is_verified': isVerified,
         'created_at': now,
         'updated_at': now,
       });
