@@ -9,8 +9,8 @@ import '../../providers/app_provider.dart';
 import 'widgets/forgot_password_step_indicator.dart';
 import 'widgets/forgot_password_success_dialog.dart';
 import 'widgets/forgot_password_step1_email.dart';
-import 'widgets/forgot_password_step2_otp.dart';
 import 'widgets/forgot_password_step3_password.dart';
+import 'widgets/otp_verification_step.dart';
 
 class ForgotPasswordScreen extends StatefulWidget {
   final String? initialEmail;
@@ -46,9 +46,8 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
   int _resendSeconds = 60;
   bool _canResend = false;
 
-  // Pesan info pengiriman (live vs simulasi demo)
+  // Pesan info pengiriman OTP ke email
   String? _deliveryNotice;
-  bool _isDemoNotice = false;
 
   @override
   void initState() {
@@ -93,7 +92,11 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
   }
 
   Future<void> _handleSendOtp() async {
-    if (!_emailFormKey.currentState!.validate()) return;
+    if (_currentStep == 0 &&
+        _emailFormKey.currentState != null &&
+        !_emailFormKey.currentState!.validate()) {
+      return;
+    }
     FocusScope.of(context).unfocus();
 
     final provider = context.read<AppProvider>();
@@ -108,10 +111,7 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
         c.clear();
       }
       setState(() {
-        _isDemoNotice = result.isDemoSimulated;
-        _deliveryNotice = result.isDemoSimulated
-            ? 'Mode Demo: Kode OTP Anda adalah ${provider.activeResetOtp}'
-            : 'Kode verifikasi telah dikirim ke $email';
+        _deliveryNotice = 'Kode verifikasi telah dikirim ke $email';
       });
 
       _startResendTimer();
@@ -122,9 +122,7 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            result.isDemoSimulated
-                ? 'Mode Pengujian: Kode OTP Anda adalah ${provider.activeResetOtp}'
-                : 'Kode verifikasi berhasil dikirim ke $email',
+            'Kode verifikasi berhasil dikirim ke $email',
             style: AppTheme.plusJakartaSans(color: Colors.white, fontWeight: FontWeight.w600),
           ),
           backgroundColor: const Color(0xFFC07F35),
@@ -441,7 +439,10 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
           isLoading: provider.isLoading,
         );
       case 1:
-        return ForgotPasswordStep2Otp(
+        return OtpVerificationStep(
+          otpLength: 4,
+          title: 'Verifikasi Kode',
+          subtitle: 'Langkah 2 dari 3',
           email: _emailController.text,
           otpControllers: _otpControllers,
           otpFocusNodes: _otpFocusNodes,
@@ -452,7 +453,6 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
           canResend: _canResend,
           isLoading: provider.isLoading,
           deliveryNotice: _deliveryNotice,
-          isDemoNotice: _isDemoNotice,
         );
       case 2:
         return ForgotPasswordStep3Password(

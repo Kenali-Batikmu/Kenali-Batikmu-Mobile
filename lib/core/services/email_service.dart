@@ -18,6 +18,11 @@ class EmailService {
   // EmailJS API Credentials (dibaca dari .env / --dart-define-from-file=.env)
   static String get _serviceId => EnvConfig.get('EMAILJS_SERVICE_ID');
   static String get _templateId => EnvConfig.get('EMAILJS_TEMPLATE_ID');
+  static String get _registerTemplateId {
+    final custom = EnvConfig.get('EMAILJS_REGISTER_TEMPLATE_ID');
+    return custom.isNotEmpty ? custom : _templateId;
+  }
+
   static String get _publicKey => EnvConfig.get('EMAILJS_PUBLIC_KEY');
 
   static bool get isConfigured => EnvConfig.hasAllConfigured(const [
@@ -26,17 +31,48 @@ class EmailService {
         'EMAILJS_PUBLIC_KEY',
       ]);
 
+  /// Mengirim OTP untuk pemulihan kata sandi melalui EmailJS (wajib produksi, tanpa simulasi).
   static Future<EmailSendResult> sendPasswordResetOtp({
     required String recipientEmail,
     required String recipientName,
     required String otpCode,
+  }) {
+    return _sendOtpEmail(
+      recipientEmail: recipientEmail,
+      recipientName: recipientName,
+      otpCode: otpCode,
+      templateId: _templateId,
+      purpose: 'Pemulihan Kata Sandi',
+    );
+  }
+
+  /// Mengirim OTP untuk verifikasi email pendaftaran akun baru (wajib produksi, tanpa simulasi).
+  static Future<EmailSendResult> sendRegistrationOtp({
+    required String recipientEmail,
+    required String recipientName,
+    required String otpCode,
+  }) {
+    return _sendOtpEmail(
+      recipientEmail: recipientEmail,
+      recipientName: recipientName,
+      otpCode: otpCode,
+      templateId: _registerTemplateId,
+      purpose: 'Verifikasi Pendaftaran Akun',
+    );
+  }
+
+  static Future<EmailSendResult> _sendOtpEmail({
+    required String recipientEmail,
+    required String recipientName,
+    required String otpCode,
+    required String templateId,
+    required String purpose,
   }) async {
-    if (!isConfigured) {
-      await Future.delayed(const Duration(milliseconds: 500));
-      return EmailSendResult(
-        isSuccess: true,
-        isDemoSimulated: true,
-        message: 'Kode verifikasi: $otpCode',
+    if (!isConfigured || templateId.isEmpty) {
+      return const EmailSendResult(
+        isSuccess: false,
+        isDemoSimulated: false,
+        message: 'Layanan email verifikasi belum dikonfigurasi.',
       );
     }
 
@@ -44,12 +80,13 @@ class EmailService {
       final url = Uri.parse('https://api.emailjs.com/api/v1.0/email/send');
       final payload = {
         'service_id': _serviceId,
-        'template_id': _templateId,
+        'template_id': templateId,
         'user_id': _publicKey,
         'template_params': {
           'to_email': recipientEmail,
           'to_name': recipientName,
           'otp_code': otpCode,
+          'purpose': purpose,
           'app_name': 'Kenali Batikmu',
           'valid_minutes': '5',
           'sent_at': DateTime.now().toLocal().toString().split('.').first,
@@ -73,22 +110,22 @@ class EmailService {
           isDemoSimulated: false,
           message: 'Kode verifikasi berhasil dikirim ke alamat email.',
         );
-      } else {
-        final bodyText = response.body;
-        if (bodyText.contains('non-browser')) {
-          return EmailSendResult(
-            isSuccess: true,
-            isDemoSimulated: true,
-            message: 'Mode Pengujian: Opsi non-browser di EmailJS belum aktif. Kode OTP Anda: $otpCode',
-          );
-        }
-        return EmailSendResult(
+      }
+
+      if (response.statusCode == 403 || response.body.contains('non-browser')) {
+        return const EmailSendResult(
           isSuccess: false,
           isDemoSimulated: false,
-          message: 'Gagal mengirim email: $bodyText',
+          message: 'Layanan email menolak permintaan. Pastikan pengaturan API EmailJS aktif.',
         );
       }
-    } catch (e) {
+
+      return EmailSendResult(
+        isSuccess: false,
+        isDemoSimulated: false,
+        message: 'Gagal mengirim email verifikasi (kode ${response.statusCode}). Silakan coba lagi.',
+      );
+    } catch (_) {
       return const EmailSendResult(
         isSuccess: false,
         isDemoSimulated: false,

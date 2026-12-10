@@ -5,6 +5,7 @@ import 'package:provider/provider.dart';
 
 import '../../core/theme/app_theme.dart';
 import '../../providers/app_provider.dart';
+import '../../providers/auth_provider.dart';
 import '../dashboard/main_navigation_screen.dart';
 import 'forgot_password_screen.dart';
 import 'register_screen.dart';
@@ -389,8 +390,7 @@ class _LoginScreenState extends State<LoginScreen> {
                                   if (value == null || value.trim().isEmpty) {
                                     return 'Email tidak boleh kosong';
                                   }
-                                  if (!RegExp(r'^[^@]+@[^@]+\.[^@]+')
-                                      .hasMatch(value)) {
+                                  if (!AuthProvider.isValidEmailFormat(value)) {
                                     return 'Format email tidak valid';
                                   }
                                   return null;

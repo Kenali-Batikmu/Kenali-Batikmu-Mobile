@@ -13,6 +13,43 @@ import '../models/app_models.dart';
 /// Provider pengelola otentikasi akun, profil pengguna, dan pemulihan kata sandi
 class AuthProvider with ChangeNotifier {
   static const String _photoPrefKey = 'profile_image_path';
+  static const int maxOtpAttempts = 5;
+  static const Duration otpValidDuration = Duration(minutes: 5);
+  static final RegExp _emailRegex = RegExp(r'^[^\s@]+@[^\s@]+\.[^\s@]{2,}$');
+
+  static bool isValidEmailFormat(String email) => _emailRegex.hasMatch(email.trim());
+
+  static String _generateSecureOtp({int digits = 6}) {
+    final rng = Random.secure();
+    if (digits == 4) {
+      return (1000 + rng.nextInt(9000)).toString();
+    }
+    return (100000 + rng.nextInt(900000)).toString();
+  }
+
+  @visibleForTesting
+  final bool Function()? isCloudReadyOverride;
+  @visibleForTesting
+  final Future<void> Function()? ensureCloudReadyOverride;
+  @visibleForTesting
+  final Future<EmailRegistrationStatus> Function(String email)? checkEmailStatusOverride;
+  @visibleForTesting
+  final Future<bool> Function({
+    required String name,
+    required String email,
+    required String passwordHash,
+    required bool isVerified,
+  })? cloudRegisterOverride;
+  @visibleForTesting
+  final Future<Map<String, dynamic>?> Function(String email)? cloudGetUserOverride;
+
+  AuthProvider({
+    this.isCloudReadyOverride,
+    this.ensureCloudReadyOverride,
+    this.checkEmailStatusOverride,
+    this.cloudRegisterOverride,
+    this.cloudGetUserOverride,
+  });
 
   UserModel? _currentUser;
   String? _savedPhotoPath;
@@ -22,6 +59,14 @@ class AuthProvider with ChangeNotifier {
   String? _resetTargetEmail;
   String? _resetOtpCode;
   DateTime? _resetOtpExpiresAt;
+
+  String? _pendingRegName;
+  String? _pendingRegEmail;
+  String? _pendingRegPasswordHash;
+  String? _regOtpCode;
+  DateTime? _regOtpExpiresAt;
+  int _regOtpFailedAttempts = 0;
+
   final Map<String, String> _inMemoryPasswordHashes = {};
 
   UserModel? get currentUser => _currentUser;
@@ -32,6 +77,44 @@ class AuthProvider with ChangeNotifier {
   String? get resetTargetEmail => _resetTargetEmail;
   String? get activeResetOtp => _resetOtpCode;
   bool get hasActiveResetOtp => _resetOtpCode != null;
+
+  String? get pendingRegistrationEmail => _pendingRegEmail;
+  bool get hasPendingRegistration =>
+      _pendingRegEmail != null && _regOtpCode != null;
+  String? get activeRegistrationOtp => _regOtpCode;
+
+  bool _isCloudReady() =>
+      isCloudReadyOverride?.call() ?? SupabaseService.instance.isReady;
+
+  Future<void> _ensureCloudReady() =>
+      ensureCloudReadyOverride?.call() ?? SupabaseService.instance.initialize();
+
+  Future<EmailRegistrationStatus> _checkEmailStatus(String email) =>
+      checkEmailStatusOverride?.call(email) ??
+      SupabaseService.instance.checkEmailRegistrationStatus(email);
+
+  Future<bool> _cloudRegister({
+    required String name,
+    required String email,
+    required String passwordHash,
+    required bool isVerified,
+  }) =>
+      cloudRegisterOverride?.call(
+        name: name,
+        email: email,
+        passwordHash: passwordHash,
+        isVerified: isVerified,
+      ) ??
+      SupabaseService.instance.registerUser(
+        name: name,
+        email: email,
+        passwordHash: passwordHash,
+        isVerified: isVerified,
+      );
+
+  Future<Map<String, dynamic>?> _cloudGetUser(String email) =>
+      cloudGetUserOverride?.call(email) ??
+      SupabaseService.instance.getUserByEmail(email);
 
   void setCurrentUser(UserModel? user) {
     _currentUser = user;
@@ -71,38 +154,46 @@ class AuthProvider with ChangeNotifier {
 
         final dbUser = await DatabaseHelper.instance.getUserByEmail(cleanEmail);
         if (dbUser != null) {
-          _currentUser = UserModel.fromMap(dbUser);
-          if (_savedPhotoPath != null) {
-            _currentUser = _currentUser!.copyWith(profileImagePath: _savedPhotoPath);
-          } else if (_currentUser?.profileImagePath != null && _currentUser!.profileImagePath!.isNotEmpty) {
-            _savedPhotoPath = _currentUser!.profileImagePath;
-          }
-        } else {
-          // Coba ambil dari cloud Supabase jika terhubung
-          await SupabaseService.instance.initialize();
-          final supaUser = await SupabaseService.instance.getUserByEmail(cleanEmail);
-          if (supaUser != null) {
-            _currentUser = UserModel.fromMap(supaUser);
+          final loaded = UserModel.fromMap(dbUser);
+          if (loaded.isVerified) {
+            _currentUser = loaded;
             if (_savedPhotoPath != null) {
               _currentUser = _currentUser!.copyWith(profileImagePath: _savedPhotoPath);
             } else if (_currentUser?.profileImagePath != null && _currentUser!.profileImagePath!.isNotEmpty) {
               _savedPhotoPath = _currentUser!.profileImagePath;
             }
-            await DatabaseHelper.instance.insertUser(
-              id: supaUser['id'] as int?,
-              name: supaUser['name'] ?? '',
-              email: cleanEmail,
-              passwordHash: supaUser['password_hash'] ?? '',
-              phone: supaUser['phone'],
-              profileImagePath: _savedPhotoPath ?? supaUser['profile_image_path'],
-            );
-          } else {
-            _currentUser = null;
-            await prefs.setBool('is_logged_in', false);
-            await prefs.remove('logged_user_email');
-            await prefs.remove('logged_user_name');
-            await prefs.remove('logged_user_id');
           }
+        } else {
+          // Coba ambil dari cloud Supabase jika terhubung
+          await _ensureCloudReady();
+          final supaUser = await _cloudGetUser(cleanEmail);
+          if (supaUser != null) {
+            final loaded = UserModel.fromMap(supaUser);
+            if (loaded.isVerified) {
+              _currentUser = loaded;
+              if (_savedPhotoPath != null) {
+                _currentUser = _currentUser!.copyWith(profileImagePath: _savedPhotoPath);
+              } else if (_currentUser?.profileImagePath != null && _currentUser!.profileImagePath!.isNotEmpty) {
+                _savedPhotoPath = _currentUser!.profileImagePath;
+              }
+              await DatabaseHelper.instance.insertUser(
+                id: supaUser['id'] as int?,
+                name: supaUser['name'] ?? '',
+                email: cleanEmail,
+                passwordHash: supaUser['password_hash'] ?? '',
+                phone: supaUser['phone'],
+                profileImagePath: _savedPhotoPath ?? supaUser['profile_image_path'],
+                isVerified: loaded.isVerified,
+              );
+            }
+          }
+        }
+
+        if (_currentUser == null) {
+          await prefs.setBool('is_logged_in', false);
+          await prefs.remove('logged_user_email');
+          await prefs.remove('logged_user_name');
+          await prefs.remove('logged_user_id');
         }
 
         // 2. Jika foto berupa URL cloud dan belum tersimpan di lokal HP, unduh di background
@@ -160,7 +251,7 @@ class AuthProvider with ChangeNotifier {
     final cleanEmail = email.trim().toLowerCase();
     final cleanPass = password.trim();
 
-    if (cleanEmail.isEmpty || !cleanEmail.contains('@')) {
+    if (!isValidEmailFormat(cleanEmail)) {
       _errorMessage = 'Format email tidak valid';
       _isLoading = false;
       notifyListeners();
@@ -175,26 +266,15 @@ class AuthProvider with ChangeNotifier {
     }
 
     Map<String, dynamic>? userRecord;
+    Map<String, dynamic>? supaUserRecord;
 
     // 1. Jika terhubung ke Cloud Supabase: Utamakan cek ke Server (Single Source of Truth)
-    await SupabaseService.instance.initialize();
-    if (SupabaseService.instance.isReady) {
-      final supaUser = await SupabaseService.instance.getUserByEmail(cleanEmail);
+    await _ensureCloudReady();
+    if (_isCloudReady()) {
+      final supaUser = await _cloudGetUser(cleanEmail);
       if (supaUser != null) {
-        userRecord = Map<String, dynamic>.from(supaUser);
-        final cloudHash = (supaUser['password_hash'] as String?)?.trim() ?? '';
-        // Hash dari cloud hanya dipakai bila benar-benar ada. Jangan pernah
-        // menyusun hash dari kata sandi yang baru diketik (celah keamanan).
-        if (!kIsWeb && cloudHash.isNotEmpty) {
-          await DatabaseHelper.instance.insertUser(
-            id: supaUser['id'] as int?,
-            name: supaUser['name'] ?? '',
-            email: cleanEmail,
-            passwordHash: cloudHash,
-            phone: supaUser['phone'],
-            profileImagePath: supaUser['profile_image_path'],
-          );
-        }
+        supaUserRecord = Map<String, dynamic>.from(supaUser);
+        userRecord = supaUserRecord;
       }
     }
 
@@ -205,7 +285,7 @@ class AuthProvider with ChangeNotifier {
 
     // 3. Jika user TIDAK ADA di server maupun di SQLite lokal: Tolak login!
     if (userRecord == null) {
-      if (!SupabaseService.instance.isReady) {
+      if (!_isCloudReady()) {
         _errorMessage = 'Tidak dapat terhubung ke server. Pastikan kamu punya koneksi internet untuk login pertama kali.';
       } else {
         _errorMessage = 'Akun belum terdaftar. Silakan registrasi terlebih dahulu.';
@@ -220,6 +300,7 @@ class AuthProvider with ChangeNotifier {
     var isPasswordValid = storedHash != null &&
         storedHash.isNotEmpty &&
         PasswordHasher.verify(cleanPass, storedHash);
+    bool syncedLocalHashToCloud = false;
 
     // 4b. Jika hash dari cloud sudah basi, coba hash lokal sebagai cadangan
     if (!isPasswordValid && !kIsWeb) {
@@ -230,11 +311,7 @@ class AuthProvider with ChangeNotifier {
           PasswordHasher.verify(cleanPass, localHash)) {
         isPasswordValid = true;
         storedHash = localHash;
-        // Sinkronkan hash lokal yang valid ke cloud agar tidak berulang
-        await SupabaseService.instance.updateUserPassword(
-          email: cleanEmail,
-          passwordHash: localHash,
-        );
+        syncedLocalHashToCloud = true;
       }
     }
 
@@ -243,6 +320,36 @@ class AuthProvider with ChangeNotifier {
       _isLoading = false;
       notifyListeners();
       return false;
+    }
+
+    // Cek status verifikasi email setelah kredensial valid agar status akun tidak bocor ke pihak tak terotorisasi.
+    final isVerified = UserModel.parseIsVerified(userRecord['is_verified']);
+    if (!isVerified) {
+      _errorMessage = 'Email belum diverifikasi. Silakan selesaikan verifikasi email terlebih dahulu.';
+      _isLoading = false;
+      notifyListeners();
+      return false;
+    }
+
+    // Sinkronkan hash lokal yang valid ke cloud atau simpan profil cloud terverifikasi ke SQLite lokal.
+    if (syncedLocalHashToCloud) {
+      await SupabaseService.instance.updateUserPassword(
+        email: cleanEmail,
+        passwordHash: storedHash!,
+      );
+    } else if (supaUserRecord != null && !kIsWeb) {
+      final cloudHash = (supaUserRecord['password_hash'] as String?)?.trim() ?? '';
+      if (cloudHash.isNotEmpty) {
+        await DatabaseHelper.instance.insertUser(
+          id: supaUserRecord['id'] as int?,
+          name: supaUserRecord['name'] ?? '',
+          email: cleanEmail,
+          passwordHash: cloudHash,
+          phone: supaUserRecord['phone'],
+          profileImagePath: supaUserRecord['profile_image_path'],
+          isVerified: isVerified,
+        );
+      }
     }
 
     // 5. Tingkatkan hash lama ke parameter terbaru tanpa mengubah kata sandi pengguna
@@ -265,11 +372,12 @@ class AuthProvider with ChangeNotifier {
       email: cleanEmail,
       phone: userRecord['phone'] as String?,
       profileImagePath: userPhoto,
+      isVerified: isVerified,
       createdAt: userRecord['created_at'] as String? ?? DateTime.now().toIso8601String(),
     );
 
     // Sinkronkan data terbaru dari Supabase jika ada pembaruan di cloud
-    SupabaseService.instance.getUserByEmail(cleanEmail).then((supaUser) {
+    _cloudGetUser(cleanEmail).then((supaUser) {
       if (supaUser != null) {
         final cloudName = supaUser['name'] as String?;
         final cloudPhoto = supaUser['profile_image_path'] as String?;
@@ -309,21 +417,36 @@ class AuthProvider with ChangeNotifier {
     _isLoading = false;
     notifyListeners();
 
+    await _persistAuthSessionPrefs(
+      userId: _currentUser?.id ?? 1,
+      email: cleanEmail,
+      name: userName,
+      rememberMe: rememberMe,
+    );
+
+    return true;
+  }
+
+  Future<void> _persistAuthSessionPrefs({
+    required int userId,
+    required String email,
+    required String name,
+    required bool rememberMe,
+  }) async {
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setBool('has_seen_onboarding', true);
       if (rememberMe) {
-        await prefs.setInt('logged_user_id', _currentUser?.id ?? 1);
+        await prefs.setInt('logged_user_id', userId);
         await prefs.setBool('is_logged_in', true);
-        await prefs.setString('logged_user_email', cleanEmail);
+        await prefs.setString('logged_user_email', email);
+        await prefs.setString('logged_user_name', name);
       } else {
         await prefs.remove('logged_user_id');
         await prefs.setBool('is_logged_in', false);
         await prefs.remove('logged_user_email');
       }
     } catch (_) {}
-
-    return true;
   }
 
   /// Meningkatkan hash kata sandi lama ke parameter scrypt terbaru.
@@ -344,6 +467,276 @@ class AuthProvider with ChangeNotifier {
     }
   }
 
+  void clearPendingRegistration({bool notify = true}) {
+    _pendingRegName = null;
+    _pendingRegEmail = null;
+    _pendingRegPasswordHash = null;
+    _regOtpCode = null;
+    _regOtpExpiresAt = null;
+    _regOtpFailedAttempts = 0;
+    if (notify) notifyListeners();
+  }
+
+  /// Langkah 1 registrasi produksi: validasi input, pastikan server online & email belum terdaftar, lalu kirim OTP 6-digit.
+  Future<EmailSendResult> requestRegistrationOtp({
+    required String name,
+    required String email,
+    required String password,
+  }) async {
+    _isLoading = true;
+    _errorMessage = null;
+    notifyListeners();
+
+    final cleanName = name.trim();
+    final cleanEmail = email.trim().toLowerCase();
+    final cleanPass = password.trim();
+
+    if (cleanName.length < 2) {
+      _errorMessage = 'Nama lengkap minimal 2 karakter';
+      _isLoading = false;
+      notifyListeners();
+      return const EmailSendResult(
+        isSuccess: false,
+        isDemoSimulated: false,
+        message: 'Nama lengkap minimal 2 karakter',
+      );
+    }
+
+    if (!isValidEmailFormat(cleanEmail)) {
+      _errorMessage = 'Format email tidak valid';
+      _isLoading = false;
+      notifyListeners();
+      return const EmailSendResult(
+        isSuccess: false,
+        isDemoSimulated: false,
+        message: 'Format email tidak valid',
+      );
+    }
+
+    if (cleanPass.length < 8) {
+      _errorMessage = 'Kata sandi minimal 8 karakter';
+      _isLoading = false;
+      notifyListeners();
+      return const EmailSendResult(
+        isSuccess: false,
+        isDemoSimulated: false,
+        message: 'Kata sandi minimal 8 karakter',
+      );
+    }
+
+    if (!_isCloudReady()) {
+      await _ensureCloudReady();
+    }
+    if (!_isCloudReady()) {
+      const offlineMsg = 'Pendaftaran memerlukan koneksi internet untuk verifikasi email.';
+      _errorMessage = offlineMsg;
+      _isLoading = false;
+      notifyListeners();
+      return const EmailSendResult(
+        isSuccess: false,
+        isDemoSimulated: false,
+        message: offlineMsg,
+      );
+    }
+
+    final emailStatus = await _checkEmailStatus(cleanEmail);
+    if (emailStatus == EmailRegistrationStatus.alreadyRegistered) {
+      const existsMsg = 'Email sudah terdaftar. Silakan masuk menggunakan akun Anda.';
+      _errorMessage = existsMsg;
+      _isLoading = false;
+      notifyListeners();
+      return const EmailSendResult(
+        isSuccess: false,
+        isDemoSimulated: false,
+        message: existsMsg,
+      );
+    }
+    if (emailStatus == EmailRegistrationStatus.unavailable) {
+      const netMsg = 'Tidak dapat terhubung ke server. Periksa koneksi internet Anda.';
+      _errorMessage = netMsg;
+      _isLoading = false;
+      notifyListeners();
+      return const EmailSendResult(
+        isSuccess: false,
+        isDemoSimulated: false,
+        message: netMsg,
+      );
+    }
+
+    final passwordHash = PasswordHasher.hashPassword(cleanPass);
+    final otp = _generateSecureOtp(digits: 6);
+
+    final sendResult = await EmailService.sendRegistrationOtp(
+      recipientEmail: cleanEmail,
+      recipientName: cleanName,
+      otpCode: otp,
+    );
+
+    if (!sendResult.isSuccess) {
+      clearPendingRegistration(notify: false);
+      _errorMessage = sendResult.message;
+      _isLoading = false;
+      notifyListeners();
+      return sendResult;
+    }
+
+    _pendingRegName = cleanName;
+    _pendingRegEmail = cleanEmail;
+    _pendingRegPasswordHash = passwordHash;
+    _regOtpCode = otp;
+    _regOtpExpiresAt = DateTime.now().add(otpValidDuration);
+    _regOtpFailedAttempts = 0;
+
+    _isLoading = false;
+    notifyListeners();
+    return sendResult;
+  }
+
+  /// Mengirim ulang OTP 6-digit untuk sesi pendaftaran yang sedang tertunda.
+  Future<EmailSendResult> resendRegistrationOtp() async {
+    if (_pendingRegEmail == null ||
+        _pendingRegName == null ||
+        _pendingRegPasswordHash == null) {
+      const msg = 'Sesi pendaftaran tidak ditemukan. Silakan isi formulir kembali.';
+      _errorMessage = msg;
+      notifyListeners();
+      return const EmailSendResult(
+        isSuccess: false,
+        isDemoSimulated: false,
+        message: msg,
+      );
+    }
+
+    _isLoading = true;
+    _errorMessage = null;
+    notifyListeners();
+
+    final newOtp = _generateSecureOtp(digits: 6);
+    final sendResult = await EmailService.sendRegistrationOtp(
+      recipientEmail: _pendingRegEmail!,
+      recipientName: _pendingRegName!,
+      otpCode: newOtp,
+    );
+
+    if (sendResult.isSuccess) {
+      _regOtpCode = newOtp;
+      _regOtpExpiresAt = DateTime.now().add(otpValidDuration);
+      _regOtpFailedAttempts = 0;
+    } else {
+      _errorMessage = sendResult.message;
+    }
+
+    _isLoading = false;
+    notifyListeners();
+    return sendResult;
+  }
+
+  /// Langkah 2 registrasi produksi: verifikasi OTP 6-digit lalu simpan akun ke Supabase dan SQLite.
+  Future<bool> verifyRegistrationOtpAndCreateAccount(String inputOtp) async {
+    if (_pendingRegName == null ||
+        _pendingRegEmail == null ||
+        _pendingRegPasswordHash == null ||
+        _regOtpCode == null ||
+        _regOtpExpiresAt == null) {
+      _errorMessage = 'Sesi verifikasi tidak ditemukan. Silakan daftar ulang.';
+      notifyListeners();
+      return false;
+    }
+
+    if (_regOtpFailedAttempts >= maxOtpAttempts) {
+      _errorMessage = 'Terlalu banyak percobaan salah. Silakan kirim ulang kode OTP baru.';
+      notifyListeners();
+      return false;
+    }
+
+    if (DateTime.now().isAfter(_regOtpExpiresAt!)) {
+      _errorMessage = 'Kode OTP telah kedaluwarsa. Silakan kirim ulang kode baru.';
+      notifyListeners();
+      return false;
+    }
+
+    if (inputOtp.trim() != _regOtpCode) {
+      _regOtpFailedAttempts++;
+      final remaining = maxOtpAttempts - _regOtpFailedAttempts;
+      _errorMessage = remaining > 0
+          ? 'Kode verifikasi salah. Sisa percobaan: $remaining kali.'
+          : 'Terlalu banyak percobaan salah. Silakan kirim ulang kode OTP baru.';
+      notifyListeners();
+      return false;
+    }
+
+    _isLoading = true;
+    _errorMessage = null;
+    notifyListeners();
+
+    if (!_isCloudReady()) {
+      await _ensureCloudReady();
+    }
+    if (!_isCloudReady()) {
+      _errorMessage = 'Tidak dapat terhubung ke server untuk menyelesaikan pendaftaran.';
+      _isLoading = false;
+      notifyListeners();
+      return false;
+    }
+
+    final regName = _pendingRegName!;
+    final regEmail = _pendingRegEmail!;
+    final regHash = _pendingRegPasswordHash!;
+
+    final cloudOk = await _cloudRegister(
+      name: regName,
+      email: regEmail,
+      passwordHash: regHash,
+      isVerified: true,
+    );
+    if (!cloudOk) {
+      _errorMessage = 'Gagal menyimpan akun ke server. Periksa koneksi internet atau coba lagi.';
+      _isLoading = false;
+      notifyListeners();
+      return false;
+    }
+
+    final supaUser = await _cloudGetUser(regEmail);
+    final int? serverId = supaUser?['id'] as int?;
+    int localId = -1;
+    if (!kIsWeb) {
+      localId = await DatabaseHelper.instance.insertUser(
+        id: serverId,
+        name: regName,
+        email: regEmail,
+        passwordHash: regHash,
+        profileImagePath: _savedPhotoPath,
+        isVerified: true,
+      );
+    }
+
+    final resolvedId = serverId ??
+        (localId > 0 ? localId : DateTime.now().millisecondsSinceEpoch ~/ 1000);
+
+    _inMemoryPasswordHashes[regEmail] = regHash;
+    _currentUser = UserModel(
+      id: resolvedId,
+      name: regName,
+      email: regEmail,
+      profileImagePath: _savedPhotoPath,
+      isVerified: true,
+      createdAt: supaUser?['created_at'] as String? ?? DateTime.now().toIso8601String(),
+    );
+
+    await _persistAuthSessionPrefs(
+      userId: resolvedId,
+      email: regEmail,
+      name: regName,
+      rememberMe: true,
+    );
+
+    clearPendingRegistration(notify: false);
+    _isLoading = false;
+    notifyListeners();
+    return true;
+  }
+
+  /// Helper pembuatan akun langsung khusus environment testing (tidak untuk UI produksi).
   Future<bool> register(String name, String email, String password) async {
     _isLoading = true;
     _errorMessage = null;
@@ -361,7 +754,7 @@ class AuthProvider with ChangeNotifier {
       return false;
     }
 
-    if (cleanEmail.isEmpty || !cleanEmail.contains('@')) {
+    if (!isValidEmailFormat(cleanEmail)) {
       _errorMessage = 'Format email tidak valid';
       _isLoading = false;
       notifyListeners();
@@ -384,37 +777,27 @@ class AuthProvider with ChangeNotifier {
       email: cleanEmail,
       passwordHash: passwordHash,
       profileImagePath: _savedPhotoPath,
+      isVerified: true,
     );
     if (newId <= 0) {
       newId = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     }
-
-    SupabaseService.instance.registerUser(
-      name: cleanName,
-      email: cleanEmail,
-      passwordHash: passwordHash,
-    ).then((ok) {
-      if (ok) debugPrint('Cloud sync register: $cleanEmail berhasil disimpan ke Supabase');
-    }).catchError((e) {
-      debugPrint('Cloud sync register fallback: $e');
-    });
 
     _currentUser = UserModel(
       id: newId,
       name: cleanName,
       email: cleanEmail,
       profileImagePath: _savedPhotoPath,
+      isVerified: true,
       createdAt: DateTime.now().toIso8601String(),
     );
 
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setBool('has_seen_onboarding', true);
-      await prefs.setBool('is_logged_in', true);
-      await prefs.setInt('logged_user_id', newId);
-      await prefs.setString('logged_user_email', cleanEmail);
-      await prefs.setString('logged_user_name', cleanName);
-    } catch (_) {}
+    await _persistAuthSessionPrefs(
+      userId: newId,
+      email: cleanEmail,
+      name: cleanName,
+      rememberMe: true,
+    );
 
     _isLoading = false;
     notifyListeners();
@@ -440,7 +823,7 @@ class AuthProvider with ChangeNotifier {
 
     final cleanEmail = email.trim().toLowerCase();
 
-    if (cleanEmail.isEmpty || !RegExp(r'^[^@]+@[^@]+\.[^@]+').hasMatch(cleanEmail)) {
+    if (!isValidEmailFormat(cleanEmail)) {
       _errorMessage = 'Format email tidak valid';
       _isLoading = false;
       notifyListeners();
@@ -460,8 +843,8 @@ class AuthProvider with ChangeNotifier {
       final raw = (dbUser['name'] as String? ?? '').trim();
       if (raw.isNotEmpty) recipientName = raw;
     } else {
-      await SupabaseService.instance.initialize();
-      final supaUser = await SupabaseService.instance.getUserByEmail(cleanEmail);
+      await _ensureCloudReady();
+      final supaUser = await _cloudGetUser(cleanEmail);
       if (supaUser != null) {
         isRegistered = true;
         final raw = (supaUser['name'] as String? ?? '').trim();
@@ -480,16 +863,23 @@ class AuthProvider with ChangeNotifier {
       );
     }
 
-    final otp = (1000 + Random().nextInt(9000)).toString();
-    _resetTargetEmail = cleanEmail;
-    _resetOtpCode = otp;
-    _resetOtpExpiresAt = DateTime.now().add(const Duration(minutes: 5));
-
+    final otp = _generateSecureOtp(digits: 4);
     final result = await EmailService.sendPasswordResetOtp(
       recipientEmail: cleanEmail,
       recipientName: recipientName,
       otpCode: otp,
     );
+
+    if (result.isSuccess) {
+      _resetTargetEmail = cleanEmail;
+      _resetOtpCode = otp;
+      _resetOtpExpiresAt = DateTime.now().add(otpValidDuration);
+    } else {
+      _resetTargetEmail = null;
+      _resetOtpCode = null;
+      _resetOtpExpiresAt = null;
+      _errorMessage = result.message;
+    }
 
     _isLoading = false;
     notifyListeners();
