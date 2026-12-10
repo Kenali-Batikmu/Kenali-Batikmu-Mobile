@@ -102,7 +102,7 @@ class DatabaseHelper {
 
     return await openDatabase(
       path,
-      version: 8,
+      version: 9,
       onCreate: _createDB,
       onUpgrade: (db, oldVersion, newVersion) async {
         if (oldVersion < 3) {
@@ -120,22 +120,36 @@ class DatabaseHelper {
         if (oldVersion < 8) {
           await _applyCuratedModuleDefaults(db);
         }
-        await _ensureQuizQuestionsSeeded(db);
+        await _ensureQuizQuestionsSeeded(db, forceReplace: oldVersion < 9);
       },
       onOpen: (db) async {
         await db.execute('PRAGMA foreign_keys = ON');
-        await _ensureSeedData(db);
-        await _ensureQuizQuestionsSeeded(db);
+        bool seedReady = false;
+        try {
+          final meta = await db.rawQuery(
+            "SELECT value FROM _app_meta WHERE key = 'seed_v9' LIMIT 1",
+          );
+          seedReady = meta.isNotEmpty && meta.first['value'] == '1';
+        } catch (_) {
+          seedReady = false;
+        }
+        if (!seedReady) {
+          await _ensureSeedData(db);
+          await _ensureQuizQuestionsSeeded(db);
+        }
       },
     );
   }
 
   /// Memastikan seluruh 500 butir soal kuis (25 butir x 20 modul) tersimpan di SQLite lokal
-  Future<void> _ensureQuizQuestionsSeeded(Database db) async {
+  Future<void> _ensureQuizQuestionsSeeded(
+    Database db, {
+    bool forceReplace = false,
+  }) async {
     try {
       final count = Sqflite.firstIntValue(await db.rawQuery('SELECT COUNT(*) FROM quiz_questions')) ?? 0;
-      if (count < 500) {
-        debugPrint('DatabaseHelper: quiz_questions hanya $count butir, menyinkronkan 500 butir dari asset...');
+      if (forceReplace || count < 500) {
+        debugPrint('DatabaseHelper: menyinkronkan 500 butir soal kuis dari asset (count=$count, force=$forceReplace)...');
         final dbPath = await getDatabasesPath();
         final tempPath = join(dbPath, 'kenali_batikmu_seed_temp.db');
         final ByteData data = await rootBundle.load('assets/database/kenali_batikmu.db');
@@ -174,41 +188,28 @@ class DatabaseHelper {
     final db = target ?? await database;
     if (db == null) return;
     try {
-      // Penanda kurasi terbaru: setiap modul wajib punya blok "Sumber & Rujukan",
-      // foto pada kartu karakteristik, dan 5 foto galeri. Data lama (versi dev)
-      // bisa punya ratusan baris konten tanpa penanda ini, sehingga jumlah baris
-      // saja tidak cukup untuk menentukan kelengkapan data.
-      final moduleCount = Sqflite.firstIntValue(
-            await db.rawQuery('SELECT COUNT(*) FROM modules'),
-          ) ??
-          0;
-      final sumberCount = Sqflite.firstIntValue(
-            await db.rawQuery(
-              "SELECT COUNT(*) FROM module_contents WHERE title = 'Sumber & Rujukan'",
-            ),
-          ) ??
-          0;
-      final galleryCount = Sqflite.firstIntValue(
-            await db.rawQuery(
-              'SELECT COUNT(*) FROM module_gallery_images '
-              'WHERE image_url IS NOT NULL AND TRIM(image_url) <> ?',
-              [''],
-            ),
-          ) ??
-          0;
-      var karakterImageCount = 0;
+      // Penanda kurasi terbaru dalam 1 query gabungan agar cold-start tetap ringan
+      int moduleCount = 0;
+      int sumberCount = 0;
+      int galleryCount = 0;
+      int karakterImageCount = 0;
       try {
-        karakterImageCount = Sqflite.firstIntValue(
-              await db.rawQuery(
-                'SELECT COUNT(*) FROM module_contents '
-                'WHERE pillar = ? AND image_url IS NOT NULL AND TRIM(image_url) <> ?',
-                ['karakteristik', ''],
-              ),
-            ) ??
-            0;
+        final summary = await db.rawQuery('''
+          SELECT
+            (SELECT COUNT(*) FROM modules) AS m_cnt,
+            (SELECT COUNT(*) FROM module_contents WHERE title = 'Sumber & Rujukan') AS s_cnt,
+            (SELECT COUNT(*) FROM module_gallery_images WHERE image_url IS NOT NULL AND TRIM(image_url) <> '') AS g_cnt,
+            (SELECT COUNT(*) FROM module_contents WHERE pillar = 'karakteristik' AND image_url IS NOT NULL AND TRIM(image_url) <> '') AS k_cnt
+        ''');
+        if (summary.isNotEmpty) {
+          moduleCount = (summary.first['m_cnt'] as int?) ?? 0;
+          sumberCount = (summary.first['s_cnt'] as int?) ?? 0;
+          galleryCount = (summary.first['g_cnt'] as int?) ?? 0;
+          karakterImageCount = (summary.first['k_cnt'] as int?) ?? 0;
+        }
       } catch (_) {
         // Kolom image_url belum ada pada database versi lama
-        karakterImageCount = 0;
+        moduleCount = 0;
       }
 
       final isComplete = moduleCount >= 20 &&
@@ -438,6 +439,18 @@ class DatabaseHelper {
     } catch (e) {
       debugPrint('DatabaseHelper legacy video check: $e');
     }
+
+    // Tandai migrasi v9 selesai agar cold-start berikutnya melewati 40+ query migrasi
+    try {
+      await db.execute(
+        'CREATE TABLE IF NOT EXISTS _app_meta (key TEXT PRIMARY KEY, value TEXT)',
+      );
+      await db.insert(
+        '_app_meta',
+        {'key': 'seed_v9', 'value': '1'},
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+    } catch (_) {}
   }
 
   /// Migrasi sekali jalan dari skema lama (YouTube & urutan lama) ke kurasi
@@ -675,14 +688,27 @@ class DatabaseHelper {
   Future<List<ModuleModel>> getAllModules({int? userId, String? userEmail}) =>
       moduleDao.getAllModules(userId: userId, userEmail: userEmail);
   Future<ModuleContentModel?> getModuleContent(int moduleId) => moduleDao.getModuleContent(moduleId);
-  Future<void> updatePillarProgress(int userId, int moduleId, String pillar) =>
-      moduleDao.updatePillarProgress(userId, moduleId, pillar);
+  Future<void> updatePillarProgress(
+    int userId,
+    int moduleId,
+    String pillar, {
+    String? userEmail,
+  }) =>
+      moduleDao.updatePillarProgress(userId, moduleId, pillar, userEmail: userEmail);
+  Future<void> updatePillarsProgress(
+    int userId,
+    int moduleId,
+    List<String> pillars, {
+    String? userEmail,
+  }) =>
+      moduleDao.updatePillarsProgress(userId, moduleId, pillars, userEmail: userEmail);
   Future<List<Map<String, dynamic>>> getUserModuleProgressList(int userId, {String? userEmail}) =>
       moduleDao.getUserModuleProgressList(userId, userEmail: userEmail);
   Future<Map<String, dynamic>?> getUserModuleProgress(int userId, int moduleId) =>
       moduleDao.getUserModuleProgress(userId, moduleId);
   Future<bool> upsertUserModuleProgress({
     required int userId,
+    String? userEmail,
     required int moduleId,
     required int progressPercent,
     required bool historyDone,
@@ -698,6 +724,7 @@ class DatabaseHelper {
   }) =>
       moduleDao.upsertUserModuleProgress(
         userId: userId,
+        userEmail: userEmail,
         moduleId: moduleId,
         progressPercent: progressPercent,
         historyDone: historyDone,
@@ -717,6 +744,7 @@ class DatabaseHelper {
       quizDao.getQuizQuestions(moduleId, limit: limit, shuffle: shuffle);
   Future<void> saveQuizAttempt({
     required int userId,
+    String? userEmail,
     required int moduleId,
     required int score,
     required bool passed,
@@ -725,6 +753,7 @@ class DatabaseHelper {
   }) =>
       quizDao.saveQuizAttempt(
         userId: userId,
+        userEmail: userEmail,
         moduleId: moduleId,
         score: score,
         passed: passed,
@@ -733,6 +762,7 @@ class DatabaseHelper {
       );
   Future<void> savePracticeAttempt({
     required int userId,
+    String? userEmail,
     required int moduleId,
     int? topMotifId,
     required double confidence,
@@ -742,6 +772,7 @@ class DatabaseHelper {
   }) =>
       quizDao.savePracticeAttempt(
         userId: userId,
+        userEmail: userEmail,
         moduleId: moduleId,
         topMotifId: topMotifId,
         confidence: confidence,
@@ -754,8 +785,9 @@ class DatabaseHelper {
   Future<List<Map<String, dynamic>>> getPracticeAttempts({
     required int userId,
     int? moduleId,
+    String? userEmail,
   }) =>
-      quizDao.getPracticeAttempts(userId: userId, moduleId: moduleId);
+      quizDao.getPracticeAttempts(userId: userId, moduleId: moduleId, userEmail: userEmail);
 
   // --- User Delegation ---
   Future<bool> checkEmailExists(String email) => userDao.checkEmailExists(email);
@@ -802,6 +834,14 @@ class DatabaseHelper {
   Future<void> markScanSynced(int id) => offlineQueueDao.markScanSynced(id);
   Future<List<Map<String, dynamic>>> getUnsyncedUserModuleProgress(int userId, {String? userEmail}) =>
       offlineQueueDao.getUnsyncedUserModuleProgress(userId, userEmail: userEmail);
-  Future<void> markUserModuleProgressSynced(int userId, int moduleId) =>
-      offlineQueueDao.markUserModuleProgressSynced(userId, moduleId);
+  Future<void> markUserModuleProgressSynced(
+    int userId,
+    int moduleId, {
+    String? userEmail,
+  }) =>
+      offlineQueueDao.markUserModuleProgressSynced(
+        userId,
+        moduleId,
+        userEmail: userEmail,
+      );
 }

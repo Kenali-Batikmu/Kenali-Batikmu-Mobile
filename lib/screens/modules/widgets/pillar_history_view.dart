@@ -73,29 +73,34 @@ class PillarHistoryView extends StatelessWidget {
                 Positioned(
                   top: 14,
                   left: 14,
-                  child: GestureDetector(
-                    onTap: module.coverImage != null
-                        ? () => onZoomImage(module.coverImage!, 'Foto Utama Motif Batik')
-                        : null,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                      decoration: BoxDecoration(
-                        color: Colors.black.withValues(alpha: 0.5),
-                        borderRadius: BorderRadius.circular(20),
-                      ),
-                      child: Row(
-                        children: [
-                          const Icon(Icons.star, color: AppTheme.accentGold, size: 14),
-                          const SizedBox(width: 4),
-                          Flexible(
-                            child: Text(
-                              _motifBadgeLabel,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold),
+                  right: 14,
+                  child: Align(
+                    alignment: Alignment.topLeft,
+                    child: GestureDetector(
+                      onTap: module.coverImage != null
+                          ? () => onZoomImage(module.coverImage!, 'Foto Utama Motif Batik')
+                          : null,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                        decoration: BoxDecoration(
+                          color: Colors.black.withValues(alpha: 0.5),
+                          borderRadius: BorderRadius.circular(20),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Icon(Icons.star, color: AppTheme.accentGold, size: 14),
+                            const SizedBox(width: 4),
+                            Flexible(
+                              child: Text(
+                                _motifBadgeLabel,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold),
+                              ),
                             ),
-                          ),
-                        ],
+                          ],
+                        ),
                       ),
                     ),
                   ),
@@ -115,6 +120,7 @@ class PillarHistoryView extends StatelessWidget {
                         borderRadius: BorderRadius.circular(20),
                       ),
                       child: const Row(
+                        mainAxisSize: MainAxisSize.min,
                         children: [
                           Icon(Icons.zoom_in, color: Colors.white, size: 14),
                           SizedBox(width: 4),

@@ -1,15 +1,36 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:sqflite/sqflite.dart';
 import '../../../models/app_models.dart';
 import '../../services/supabase_service.dart';
+import 'user_dao.dart';
 
 /// Data Access Object (DAO) untuk kuis teori, pindaian kuis praktikum AI, dan riwayat penilaian
 class QuizDao {
   final Future<Database?> Function() _getDb;
 
   QuizDao(this._getDb);
+
+  List<QuizQuestionModel> _shuffleQuestionOptionsBalanced(
+    List<QuizQuestionModel> questions,
+  ) {
+    if (questions.isEmpty) return questions;
+    final rng = Random();
+    const letters = ['A', 'B', 'C', 'D'];
+    final targetLetters = <String>[
+      for (int i = 0; i < questions.length; i++) letters[i % letters.length],
+    ]..shuffle(rng);
+
+    return [
+      for (int i = 0; i < questions.length; i++)
+        questions[i].withShuffledOptions(
+          random: rng,
+          preferredCorrectOption: targetLetters[i],
+        ),
+    ];
+  }
 
   /// Ambil butir soal kuis pilihan ganda berdasarkan modul (default 10 soal acak dari 25 bank soal)
   Future<List<QuizQuestionModel>> getQuizQuestions(int moduleId, {int limit = 10, bool shuffle = true}) async {
@@ -25,7 +46,8 @@ class QuizDao {
         );
 
         if (rows.isNotEmpty) {
-          return rows.map((r) => QuizQuestionModel.fromMap(r)).toList();
+          final list = rows.map((r) => QuizQuestionModel.fromMap(r)).toList();
+          return shuffle ? _shuffleQuestionOptionsBalanced(list) : list;
         }
       } catch (e) {
         debugPrint('QuizDao getQuizQuestions SQLite error: $e');
@@ -48,7 +70,7 @@ class QuizDao {
           var list = cloudRows.map((r) => QuizQuestionModel.fromMap(r)).toList();
           if (shuffle) list.shuffle();
           if (list.length > limit) list = list.sublist(0, limit);
-          return list;
+          return shuffle ? _shuffleQuestionOptionsBalanced(list) : list;
         }
       } catch (e) {
         debugPrint('QuizDao getQuizQuestions Supabase fallback error: $e');
@@ -58,9 +80,64 @@ class QuizDao {
     return [];
   }
 
+  /// Menyinkronkan bank soal kuis dari Cloud Supabase ke SQLite lokal
+  Future<void> upsertQuizQuestions(
+    List<Map<String, dynamic>> cloudQuestions,
+  ) async {
+    if (cloudQuestions.isEmpty) return;
+    final db = await _getDb();
+    if (db == null) return;
+
+    try {
+      await db.transaction((txn) async {
+        final batch = txn.batch();
+        for (final row in cloudQuestions) {
+          final id = row['id'];
+          final moduleId = row['module_id'];
+          final question = row['question']?.toString();
+          final optA = row['option_a']?.toString();
+          final optB = row['option_b']?.toString();
+          final optC = row['option_c']?.toString();
+          final optD = row['option_d']?.toString();
+          final correct = row['correct_option']?.toString();
+          if (id == null ||
+              moduleId == null ||
+              question == null ||
+              optA == null ||
+              optB == null ||
+              optC == null ||
+              optD == null ||
+              correct == null) {
+            continue;
+          }
+
+          batch.insert(
+            'quiz_questions',
+            {
+              'id': id,
+              'module_id': moduleId,
+              'question': question,
+              'option_a': optA,
+              'option_b': optB,
+              'option_c': optC,
+              'option_d': optD,
+              'correct_option': correct.trim().toUpperCase(),
+              'explanation': row['explanation']?.toString(),
+            },
+            conflictAlgorithm: ConflictAlgorithm.replace,
+          );
+        }
+        await batch.commit(noResult: true);
+      });
+    } catch (e) {
+      debugPrint('QuizDao upsertQuizQuestions error: $e');
+    }
+  }
+
   /// Simpan hasil pengerjaan kuis teori dan sinkronkan dengan progres kelulusan modul
   Future<void> saveQuizAttempt({
     required int userId,
+    String? userEmail,
     required int moduleId,
     required int score,
     required bool passed,
@@ -70,9 +147,14 @@ class QuizDao {
     final db = await _getDb();
     if (db == null) return;
     try {
+      final effectiveUserId = await UserDao.resolveEffectiveUserId(
+        db,
+        userId,
+        userEmail: userEmail,
+      );
       final now = DateTime.now().toIso8601String();
       await db.insert('quiz_attempts', {
-        'user_id': userId,
+        'user_id': effectiveUserId,
         'module_id': moduleId,
         'score': score,
         'passed': passed ? 1 : 0,
@@ -83,7 +165,7 @@ class QuizDao {
       final rows = await db.query(
         'user_module_progress',
         where: 'user_id = ? AND module_id = ?',
-        whereArgs: [userId, moduleId],
+        whereArgs: [effectiveUserId, moduleId],
       );
 
       int h = 0, c = 0, g = 0, p = 0;
@@ -112,7 +194,7 @@ class QuizDao {
 
       if (rows.isEmpty) {
         await db.insert('user_module_progress', {
-          'user_id': userId,
+          'user_id': effectiveUserId,
           'module_id': moduleId,
           'status': status,
           'progress_percent': percent,
@@ -142,7 +224,7 @@ class QuizDao {
             'is_synced': isSynced ? 1 : 0,
           },
           where: 'user_id = ? AND module_id = ?',
-          whereArgs: [userId, moduleId],
+          whereArgs: [effectiveUserId, moduleId],
         );
       }
     } catch (e) {
@@ -153,6 +235,7 @@ class QuizDao {
   /// Simpan hasil evaluasi praktikum AI membatik (1 rekaman per modul: menimpa pindaian lama)
   Future<void> savePracticeAttempt({
     required int userId,
+    String? userEmail,
     required int moduleId,
     int? topMotifId,
     required double confidence,
@@ -163,6 +246,11 @@ class QuizDao {
     final db = await _getDb();
     if (db == null) return;
     try {
+      final effectiveUserId = await UserDao.resolveEffectiveUserId(
+        db,
+        userId,
+        userEmail: userEmail,
+      );
       final now = DateTime.now().toIso8601String();
       int? effectiveMotifId = topMotifId;
       if (effectiveMotifId == null) {
@@ -177,7 +265,7 @@ class QuizDao {
         'scans',
         columns: ['id', 'image_path'],
         where: 'user_id = ? AND module_id = ? AND scan_type = ?',
-        whereArgs: [userId, moduleId, 'kuismu'],
+        whereArgs: [effectiveUserId, moduleId, 'kuismu'],
       );
 
       for (var old in oldScans) {
@@ -195,11 +283,11 @@ class QuizDao {
       await db.delete(
         'scans',
         where: 'user_id = ? AND module_id = ? AND scan_type = ?',
-        whereArgs: [userId, moduleId, 'kuismu'],
+        whereArgs: [effectiveUserId, moduleId, 'kuismu'],
       );
 
       await db.insert('scans', {
-        'user_id': userId,
+        'user_id': effectiveUserId,
         'scan_type': 'kuismu',
         'module_id': moduleId,
         'top_motif_id': effectiveMotifId,
@@ -217,7 +305,7 @@ class QuizDao {
       final rows = await db.query(
         'user_module_progress',
         where: 'user_id = ? AND module_id = ?',
-        whereArgs: [userId, moduleId],
+        whereArgs: [effectiveUserId, moduleId],
       );
 
       int h = 0, c = 0, g = 0, q = 0;
@@ -244,7 +332,7 @@ class QuizDao {
 
       if (rows.isEmpty) {
         await db.insert('user_module_progress', {
-          'user_id': userId,
+          'user_id': effectiveUserId,
           'module_id': moduleId,
           'status': status,
           'progress_percent': percent,
@@ -274,7 +362,7 @@ class QuizDao {
             'is_synced': isSynced ? 1 : 0,
           },
           where: 'user_id = ? AND module_id = ?',
-          whereArgs: [userId, moduleId],
+          whereArgs: [effectiveUserId, moduleId],
         );
       }
     } catch (e) {
@@ -289,16 +377,12 @@ class QuizDao {
     try {
       int? effectiveUserId = userId;
       if (userEmail != null && userEmail.trim().isNotEmpty) {
-        final u = await db.query(
-          'users',
-          columns: ['id'],
-          where: 'LOWER(email) = ?',
-          whereArgs: [userEmail.trim().toLowerCase()],
-          limit: 1,
+        effectiveUserId = await UserDao.resolveEffectiveUserId(
+          db,
+          userId ?? -1,
+          userEmail: userEmail,
         );
-        if (u.isNotEmpty) {
-          effectiveUserId = u.first['id'] as int;
-        }
+        if (effectiveUserId == -1 && userId == null) effectiveUserId = null;
       }
       if (effectiveUserId == null) return [];
 
@@ -336,10 +420,16 @@ class QuizDao {
   Future<List<Map<String, dynamic>>> getPracticeAttempts({
     required int userId,
     int? moduleId,
+    String? userEmail,
   }) async {
     final db = await _getDb();
     if (db == null) return [];
     try {
+      final effectiveUserId = await UserDao.resolveEffectiveUserId(
+        db,
+        userId,
+        userEmail: userEmail,
+      );
       String query = '''
         SELECT s.id, s.scan_type, s.module_id, s.confidence, s.fit_score, s.passed, 
                s.created_at, s.image_path,
@@ -351,7 +441,7 @@ class QuizDao {
         LEFT JOIN batik_motifs m_b ON m.motif_id = m_b.id
         WHERE s.user_id = ? AND (s.scan_type = 'kuismu' OR s.module_id IS NOT NULL)
       ''';
-      List<dynamic> args = [userId];
+      List<dynamic> args = [effectiveUserId];
       if (moduleId != null) {
         query += ' AND s.module_id = ?';
         args.add(moduleId);

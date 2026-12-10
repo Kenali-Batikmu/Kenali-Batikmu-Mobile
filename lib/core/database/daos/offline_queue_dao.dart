@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:sqflite/sqflite.dart';
+import 'user_dao.dart';
 
 /// Data Access Object (DAO) untuk pengelolaan antrean sinkronisasi offline ke cloud Supabase
 class OfflineQueueDao {
@@ -114,15 +115,24 @@ class OfflineQueueDao {
   }
 
   /// Tandai progres modul sebagai sudah tersinkronkan
-  Future<void> markUserModuleProgressSynced(int userId, int moduleId) async {
+  Future<void> markUserModuleProgressSynced(
+    int userId,
+    int moduleId, {
+    String? userEmail,
+  }) async {
     final db = await _getDb();
     if (db == null) return;
     try {
+      final effectiveUserId = await UserDao.resolveEffectiveUserId(
+        db,
+        userId,
+        userEmail: userEmail,
+      );
       await db.update(
         'user_module_progress',
         {'is_synced': 1},
         where: 'user_id = ? AND module_id = ?',
-        whereArgs: [userId, moduleId],
+        whereArgs: [effectiveUserId, moduleId],
       );
     } catch (e) {
       debugPrint('OfflineQueueDao markUserModuleProgressSynced error: $e');

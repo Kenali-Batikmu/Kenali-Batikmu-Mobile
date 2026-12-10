@@ -67,6 +67,16 @@ class LoadMoreController<T> extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Memperbarui isi item sumber (misal progres/skor modul berubah)
+  /// tanpa mereset jumlah batch yang sudah dimuat pengguna.
+  void updateSource(List<T> source, {bool notify = true}) {
+    _source = source;
+    final minDisplay = _source.length <= batchSize ? _source.length : batchSize;
+    _displayCount = _displayCount.clamp(minDisplay, _source.length);
+    _allLoaded = _displayCount >= _source.length;
+    if (notify) notifyListeners();
+  }
+
   /// Memuat batch berikutnya dengan jeda waktu loading (ikon load).
   ///
   /// Guard: jika sudah loading atau semua sudah tampil, langsung return.

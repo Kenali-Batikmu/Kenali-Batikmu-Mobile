@@ -4,9 +4,11 @@ import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../../../core/services/quiz_audio_service.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../models/app_models.dart';
 import '../../../providers/app_provider.dart';
+import '../../../providers/quiz_provider.dart';
 import '../../../widgets/leaf_decor.dart';
 import '../theory_quiz_screen.dart';
 import '../practice_quiz_screen.dart';
@@ -164,7 +166,7 @@ class _PillarQuizPreviewState extends State<PillarQuizPreview>
     _playNavigationEffectSound();
   }
 
-  void _playEffectSound() {
+  void _playEffectSound({bool? passed}) {
     _returnEffectOperations = _returnEffectOperations
         .then((_) async {
           if (!_isAppActive) return;
@@ -184,7 +186,14 @@ class _PillarQuizPreviewState extends State<PillarQuizPreview>
                 },
               );
           try {
-            await _returnEffectPlayer.play(AssetSource('audio/effect.mp3'));
+            if (passed != null) {
+              await QuizAudioService.playOutcomeSound(
+                _returnEffectPlayer,
+                passed: passed,
+              );
+            } else {
+              await _returnEffectPlayer.play(AssetSource('audio/effect.mp3'));
+            }
             if (!_isAppActive &&
                 _returnEffectPlayer.state == PlayerState.playing) {
               await _returnEffectPlayer.pause();
@@ -266,7 +275,7 @@ class _PillarQuizPreviewState extends State<PillarQuizPreview>
             initialShowResult: initialShowResult,
             historyData: historyData,
             onClickSound: _playPracticeClickSound,
-            onResultEffect: _playEffectSound,
+            onResultEffect: (passed) => _playEffectSound(passed: passed),
             onNavigationEffect: _playNavigationEffectSound,
           ),
         ),
@@ -405,10 +414,10 @@ class _PillarQuizPreviewState extends State<PillarQuizPreview>
               final bool hasQuizAttempt =
                   module.quizScore != null || module.quizDone;
               final int quizScore = module.quizScore ?? 0;
-              // Nilai <= passingScore (70) adalah Belum Lulus. Wajib > passingScore untuk Lulus.
+              // Nilai >= passingScore (70) dinyatakan Lulus.
               final bool isQuizPassed =
                   (module.quizScore != null &&
-                      module.quizScore! > module.passingScore) ||
+                      module.quizScore! >= module.passingScore) ||
                   (module.quizScore == null && module.quizDone);
 
               return Stack(
@@ -484,26 +493,23 @@ class _PillarQuizPreviewState extends State<PillarQuizPreview>
                               ),
                               const SizedBox(width: 12),
                               Expanded(
-                                child: Row(
-                                  mainAxisAlignment:
-                                      MainAxisAlignment.spaceBetween,
-                                  crossAxisAlignment: CrossAxisAlignment.center,
+                                child: Wrap(
+                                  spacing: 8,
+                                  runSpacing: 6,
+                                  alignment: WrapAlignment.spaceBetween,
+                                  crossAxisAlignment: WrapCrossAlignment.center,
                                   children: [
-                                    Expanded(
-                                      child: Text(
-                                        'Kuis Teori',
-                                        style: AppTheme.satoshi(
-                                          fontSize: 17.5,
-                                          fontWeight: FontWeight.w800,
-                                          color: isDark
-                                              ? Colors.white
-                                              : const Color(0xFF2C1810),
-                                        ),
-                                        maxLines: 2,
+                                    Text(
+                                      'Kuis Teori',
+                                      style: AppTheme.satoshi(
+                                        fontSize: 17.5,
+                                        fontWeight: FontWeight.w800,
+                                        color: isDark
+                                            ? Colors.white
+                                            : const Color(0xFF2C1810),
                                       ),
                                     ),
-                                    if (hasQuizAttempt) ...[
-                                      const SizedBox(width: 8),
+                                    if (hasQuizAttempt)
                                       Container(
                                         padding: const EdgeInsets.symmetric(
                                           horizontal: 10,
@@ -559,7 +565,6 @@ class _PillarQuizPreviewState extends State<PillarQuizPreview>
                                           ],
                                         ),
                                       ),
-                                    ],
                                   ],
                                 ),
                               ),
@@ -681,13 +686,16 @@ class _PillarQuizPreviewState extends State<PillarQuizPreview>
                   (latestAttempt != null
                       ? (latestAttempt.score * 100).round()
                       : null);
-              // Nilai <= passingScore (70) adalah Belum Lulus. Wajib > passingScore untuk Lulus.
-              final bool isPassed =
-                  (practiceScore != null &&
-                      practiceScore > module.passingScore) ||
-                  (practiceScore == null &&
-                      ((latestAttempt?.passed ?? false) ||
-                          module.practiceDone));
+              // Status kelulusan mengikuti flag passed aktual agar motif salah target tidak terbaca Lulus.
+              final bool isPassed = latestAttempt != null
+                  ? latestAttempt.passed
+                  : module.practiceDone;
+              final bool isWrongTargetAttempt = QuizProvider.isWrongTargetPracticeScore(
+                hasExistingAttempt: hasAttempted,
+                existingPassed: isPassed,
+                existingScore: practiceScore,
+                passingScore: module.passingScore,
+              );
 
               return Stack(
                 clipBehavior: Clip.none,
@@ -762,26 +770,23 @@ class _PillarQuizPreviewState extends State<PillarQuizPreview>
                               ),
                               const SizedBox(width: 12),
                               Expanded(
-                                child: Row(
-                                  mainAxisAlignment:
-                                      MainAxisAlignment.spaceBetween,
-                                  crossAxisAlignment: CrossAxisAlignment.center,
+                                child: Wrap(
+                                  spacing: 8,
+                                  runSpacing: 6,
+                                  alignment: WrapAlignment.spaceBetween,
+                                  crossAxisAlignment: WrapCrossAlignment.center,
                                   children: [
-                                    Expanded(
-                                      child: Text(
-                                        'Kuis Praktik',
-                                        style: AppTheme.satoshi(
-                                          fontSize: 17.5,
-                                          fontWeight: FontWeight.w800,
-                                          color: isDark
-                                              ? Colors.white
-                                              : const Color(0xFF2C1810),
-                                        ),
-                                        maxLines: 2,
+                                    Text(
+                                      'Kuis Praktik',
+                                      style: AppTheme.satoshi(
+                                        fontSize: 17.5,
+                                        fontWeight: FontWeight.w800,
+                                        color: isDark
+                                            ? Colors.white
+                                            : const Color(0xFF2C1810),
                                       ),
                                     ),
-                                    if (hasAttempted) ...[
-                                      const SizedBox(width: 8),
+                                    if (hasAttempted)
                                       Container(
                                         padding: const EdgeInsets.symmetric(
                                           horizontal: 10,
@@ -818,20 +823,25 @@ class _PillarQuizPreviewState extends State<PillarQuizPreview>
                                                   : const Color(0xFFF57C00),
                                             ),
                                             const SizedBox(width: 4),
-                                            Text(
-                                              'Nilai: ${practiceScore ?? 100}%',
-                                              style: AppTheme.satoshi(
-                                                fontSize: 12,
-                                                fontWeight: FontWeight.bold,
-                                                color: isPassed
-                                                    ? const Color(0xFF2E7D32)
-                                                    : const Color(0xFFE65100),
+                                            Flexible(
+                                              child: Text(
+                                                isWrongTargetAttempt
+                                                    ? 'Nilai: $practiceScore% (Belum Sesuai)'
+                                                    : 'Nilai: ${practiceScore ?? 100}%',
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: AppTheme.satoshi(
+                                                  fontSize: 12,
+                                                  fontWeight: FontWeight.bold,
+                                                  color: isPassed
+                                                      ? const Color(0xFF2E7D32)
+                                                      : const Color(0xFFE65100),
+                                                ),
                                               ),
                                             ),
                                           ],
                                         ),
                                       ),
-                                    ],
                                   ],
                                 ),
                               ),

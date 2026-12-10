@@ -68,5 +68,61 @@ void main() {
       expect(quizProvider.scanHistories.first.motifName, equals('Batik Parang Test'));
       expect(quizProvider.scannedMotifsCount, equals(quizProvider.scanHistories.length));
     });
+
+    test('TC-PROV-05: Progres modul tetap tersimpan instan via email walau userId cloud berbeda dengan id SQLite lokal', () async {
+      final db = await DatabaseHelper.instance.database;
+      expect(db, isNotNull);
+
+      final passHash = PasswordHasher.hashPassword('ProgressTest123#');
+      final localUserId = await DatabaseHelper.instance.insertUser(
+        name: 'Pembelajar FK Test',
+        email: 'fk.progress@batikmu.id',
+        passwordHash: passHash,
+      );
+      expect(localUserId, greaterThan(0));
+
+      // Simulasikan ID pengguna dari Supabase berbeda jauh dari ID SQLite lokal (98765 vs localUserId)
+      const mismatchedCloudUserId = 98765;
+      final moduleProvider = ModuleProvider();
+      await moduleProvider.loadMasterData(
+        userId: mismatchedCloudUserId,
+        userEmail: 'fk.progress@batikmu.id',
+      );
+
+      // Saat baru dimuat (belum klik Next), modul tetap 0%
+      expect(moduleProvider.modules.firstWhere((m) => m.id == 1).progressPercent, equals(0));
+
+      await moduleProvider.updatePillarProgress(
+        1,
+        'history',
+        userId: mismatchedCloudUserId,
+        userEmail: 'fk.progress@batikmu.id',
+      );
+
+      // Verifikasi langsung ke SQLite lokal bahwa progres benar-benar tertulis tanpa ditolak FK
+      final progressRows = await DatabaseHelper.instance.getUserModuleProgressList(
+        mismatchedCloudUserId,
+        userEmail: 'fk.progress@batikmu.id',
+      );
+      final mod1Row = progressRows.firstWhere((r) => r['module_id'] == 1);
+      expect(mod1Row['history_done'], equals(1));
+      expect(mod1Row['progress_percent'], equals(20));
+
+      // Reload in-memory tetap menjaga progres 20%
+      await moduleProvider.loadUserModuleProgress(
+        'fk.progress@batikmu.id',
+        userId: mismatchedCloudUserId,
+      );
+      final reloaded = moduleProvider.modules.firstWhere((m) => m.id == 1);
+      expect(reloaded.historyDone, isTrue);
+      expect(reloaded.progressPercent, equals(20));
+
+      // Uji batas KKM inklusif (>= passingScore 70): tepat nilai 70 harus dihitung lulus (+20%)
+      moduleProvider.updateModuleQuizResult(1, 70, true);
+      final after70Quiz = moduleProvider.modules.firstWhere((m) => m.id == 1);
+      expect(after70Quiz.quizDone, isTrue);
+      expect(after70Quiz.quizScore, equals(70));
+      expect(after70Quiz.progressPercent, equals(40));
+    });
   });
 }

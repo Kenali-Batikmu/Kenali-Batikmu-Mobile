@@ -2,6 +2,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../config/supabase_config.dart';
+import '../utils/webp_converter.dart';
 
 /// Layanan integrasi Cloud Supabase
 /// Menangani sinkronisasi data pengguna, modul, dan kuis secara non-blocking
@@ -10,23 +11,50 @@ class SupabaseService {
   SupabaseService._internal();
 
   bool _isInitialized = false;
+  Future<void>? _initFuture;
+  final Map<String, int> _cachedUserIds = {};
   bool get isReady => _isInitialized && SupabaseConfig.isConfigured;
 
   SupabaseClient? get client => isReady ? Supabase.instance.client : null;
 
-  /// Inisialisasi Supabase saat bootstrap aplikasi
-  Future<void> initialize() async {
+  void clearUserIdCache() => _cachedUserIds.clear();
+
+  Future<int?> _resolveUserId(String userEmail) async {
+    final clean = userEmail.trim().toLowerCase();
+    final cached = _cachedUserIds[clean];
+    if (cached != null) return cached;
+    final supaUser = await getUserByEmail(clean);
+    final id = supaUser?['id'] as int?;
+    if (id != null) _cachedUserIds[clean] = id;
+    return id;
+  }
+
+  /// Inisialisasi Supabase saat bootstrap aplikasi (idempoten dan non-blocking aman).
+  Future<void> initialize() {
+    if (_isInitialized) return Future.value();
+    _initFuture ??= _runInitialize().whenComplete(() => _initFuture = null);
+    return _initFuture!;
+  }
+
+  Future<void> _runInitialize() async {
     if (!SupabaseConfig.isConfigured) {
       debugPrint('Supabase info: Anon key belum dikonfigurasi. Berjalan dalam mode SQLite lokal.');
       return;
     }
+
+    // Jika singleton Supabase sudah sempat terinisialisasi (misal setelah timeout awal), pakai langsung
+    try {
+      Supabase.instance.client;
+      _isInitialized = true;
+      return;
+    } catch (_) {}
 
     try {
       await Supabase.initialize(
         url: SupabaseConfig.url,
         // ignore: deprecated_member_use
         anonKey: SupabaseConfig.anonKey,
-      );
+      ).timeout(const Duration(seconds: 4));
       _isInitialized = true;
       debugPrint('Supabase info: Berhasil terhubung ke cloud Supabase (${SupabaseConfig.url})');
     } catch (e) {
@@ -65,11 +93,15 @@ class SupabaseService {
   Future<Map<String, dynamic>?> getUserByEmail(String email) async {
     if (!isReady || client == null) return null;
     try {
+      final clean = email.trim().toLowerCase();
       final res = await client!
           .from('users')
           .select()
-          .eq('email', email.trim().toLowerCase())
+          .eq('email', clean)
           .maybeSingle();
+      if (res != null && res['id'] is int) {
+        _cachedUserIds[clean] = res['id'] as int;
+      }
       return res;
     } catch (e) {
       debugPrint('Supabase getUserByEmail error: $e');
@@ -259,31 +291,33 @@ class SupabaseService {
       final file = File(filePath);
       if (!file.existsSync()) return null;
 
-      final ext = filePath.split('.').last.toLowerCase();
+      final rawBytes = await file.readAsBytes();
+      final converted = await WebpConverter.convertToWebp(rawBytes);
       final cleanEmail = email.replaceAll(RegExp(r'[^a-zA-Z0-9]'), '_');
-      final fileName = 'practice_${cleanEmail}_mod$moduleId.jpg';
+      final fileName = 'practice_${cleanEmail}_mod$moduleId.${converted.extension}';
 
-      // Bersihkan pindaian praktikum lama untuk modul ini agar hemat storage
+      // Bersihkan pindaian praktikum lama untuk modul ini agar hemat storage (1 per modul)
       try {
         await client!.storage.from('practices').remove([
+          'practice_${cleanEmail}_mod$moduleId.webp',
           'practice_${cleanEmail}_mod$moduleId.jpg',
           'practice_${cleanEmail}_mod$moduleId.png',
           'practice_${cleanEmail}_mod$moduleId.jpeg',
         ]);
       } catch (_) {}
 
-      final fileBytes = await file.readAsBytes();
       await client!.storage.from('practices').uploadBinary(
         fileName,
-        fileBytes,
+        converted.bytes,
         fileOptions: FileOptions(
-          contentType: ext == 'png' ? 'image/png' : 'image/jpeg',
+          contentType: converted.mimeType,
           upsert: true,
         ),
       );
 
-      final publicUrl = client!.storage.from('practices').getPublicUrl(fileName);
-      debugPrint('Supabase Storage: Foto praktikum modul $moduleId berhasil diupload & ditimpa: $publicUrl');
+      final baseUrl = client!.storage.from('practices').getPublicUrl(fileName);
+      final publicUrl = '$baseUrl?v=${DateTime.now().millisecondsSinceEpoch}';
+      debugPrint('Supabase Storage: Foto praktikum modul $moduleId berhasil dikonversi (${converted.extension}) & diupload: $publicUrl');
       return publicUrl;
     } catch (e) {
       debugPrint('Supabase uploadPracticeImage error: $e');
@@ -300,9 +334,8 @@ class SupabaseService {
   }) async {
     if (!isReady || client == null) return false;
     try {
-      final supaUser = await getUserByEmail(userEmail);
-      if (supaUser == null) return false;
-      final userId = supaUser['id'] as int;
+      final userId = await _resolveUserId(userEmail);
+      if (userId == null) return false;
 
       await client!.from('quiz_attempts').insert({
         'user_id': userId,
@@ -329,9 +362,8 @@ class SupabaseService {
   }) async {
     if (!isReady || client == null) return false;
     try {
-      final supaUser = await getUserByEmail(userEmail);
-      if (supaUser == null) return false;
-      final userId = supaUser['id'] as int;
+      final userId = await _resolveUserId(userEmail);
+      if (userId == null) return false;
 
       // Hapus scan praktikum lama untuk modul ini di Supabase agar hemat storage (1 per modul)
       try {
@@ -381,9 +413,8 @@ class SupabaseService {
   }) async {
     if (!isReady || client == null) return false;
     try {
-      final supaUser = await getUserByEmail(userEmail);
-      if (supaUser == null) return false;
-      final userId = supaUser['id'] as int;
+      final userId = await _resolveUserId(userEmail);
+      if (userId == null) return false;
       final now = DateTime.now().toIso8601String();
       final status = progressPercent >= 100
           ? 'completed'
@@ -421,9 +452,8 @@ class SupabaseService {
   Future<List<Map<String, dynamic>>> fetchUserModuleProgress(String userEmail) async {
     if (!isReady || client == null) return [];
     try {
-      final supaUser = await getUserByEmail(userEmail);
-      if (supaUser == null) return [];
-      final userId = supaUser['id'] as int;
+      final userId = await _resolveUserId(userEmail);
+      if (userId == null) return [];
 
       final res = await client!
           .from('user_module_progress')
@@ -441,9 +471,8 @@ class SupabaseService {
   Future<List<Map<String, dynamic>>> fetchQuizAttempts(String userEmail) async {
     if (!isReady || client == null) return [];
     try {
-      final supaUser = await getUserByEmail(userEmail);
-      if (supaUser == null) return [];
-      final userId = supaUser['id'] as int;
+      final userId = await _resolveUserId(userEmail);
+      if (userId == null) return [];
 
       final res = await client!
           .from('quiz_attempts')
@@ -473,13 +502,28 @@ class SupabaseService {
     }
   }
 
+  /// Tarik seluruh bank soal kuis teori dari Cloud Supabase untuk sinkronisasi master data
+  Future<List<Map<String, dynamic>>> fetchAllQuizQuestions() async {
+    if (!isReady || client == null) return [];
+    try {
+      final res = await client!
+          .from('quiz_questions')
+          .select()
+          .order('id', ascending: true)
+          .range(0, 1999);
+      return List<Map<String, dynamic>>.from(res);
+    } catch (e) {
+      debugPrint('Supabase fetchAllQuizQuestions error: $e');
+      return [];
+    }
+  }
+
   /// Tarik riwayat pindaian kuis praktikum milik user dari Cloud Supabase
   Future<List<Map<String, dynamic>>> fetchPracticeScans(String userEmail) async {
     if (!isReady || client == null) return [];
     try {
-      final supaUser = await getUserByEmail(userEmail);
-      if (supaUser == null) return [];
-      final userId = supaUser['id'] as int;
+      final userId = await _resolveUserId(userEmail);
+      if (userId == null) return [];
 
       final res = await client!
           .from('scans')

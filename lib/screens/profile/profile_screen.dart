@@ -7,6 +7,7 @@ import 'package:provider/provider.dart';
 import '../../core/theme/app_theme.dart';
 import '../../models/app_models.dart';
 import '../../providers/app_provider.dart';
+import '../../widgets/kb_elastic_refresh.dart';
 import '../auth/login_screen.dart';
 
 class ProfileScreen extends StatelessWidget {
@@ -336,8 +337,14 @@ class ProfileScreen extends StatelessWidget {
               ),
             ),
 
-            SingleChildScrollView(
-              child: Column(
+            KbElasticRefresh(
+              topOffset: topPad + 12,
+              onRefresh: () => KbElasticRefresh.runAppRefresh(context),
+              child: SingleChildScrollView(
+                physics: const BouncingScrollPhysics(
+                  parent: AlwaysScrollableScrollPhysics(),
+                ),
+                child: Column(
                 children: [
                   // --- Header cokelat melengkung + motif kawung (avatar & nama di dalamnya) ---
                   Stack(
@@ -597,6 +604,7 @@ class ProfileScreen extends StatelessWidget {
                   ),
                 ],
               ),
+            ),
             ),
           ],
         ),

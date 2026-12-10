@@ -5,9 +5,11 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/database/database_helper.dart';
+import '../../core/services/quiz_audio_service.dart';
 import '../../core/theme/app_theme.dart';
 import '../../models/app_models.dart';
 import '../../providers/app_provider.dart';
+import 'quiz_result_screen.dart';
 
 class TheoryQuizScreen extends StatefulWidget {
   final ModuleModel module;
@@ -53,6 +55,7 @@ class _TheoryQuizScreenState extends State<TheoryQuizScreen>
   List<QuizQuestionModel> _questions = [];
   int _finalScore = 0;
   int _correctCount = 0;
+  final Stopwatch _quizStopwatch = Stopwatch();
 
   @override
   void initState() {
@@ -218,7 +221,7 @@ class _TheoryQuizScreenState extends State<TheoryQuizScreen>
     return _clickEffectOperations;
   }
 
-  void _queueResultEffect() {
+  void _queueResultEffect({required bool passed}) {
     _resultEffectOperations = _resultEffectOperations
         .then((_) async {
           if (_isDisposed || !_resultEffectReady) return;
@@ -235,7 +238,10 @@ class _TheoryQuizScreenState extends State<TheoryQuizScreen>
                 },
               );
           try {
-            await _resultEffectPlayer.play(AssetSource('audio/effect.mp3'));
+            await QuizAudioService.playOutcomeSound(
+              _resultEffectPlayer,
+              passed: passed,
+            );
             await completed.future;
           } finally {
             await completionSubscription.cancel();
@@ -290,6 +296,7 @@ class _TheoryQuizScreenState extends State<TheoryQuizScreen>
 
   Future<void> _loadQuestions() async {
     _resultEffectPlayed = false;
+    _quizStopwatch.reset();
     final list = await DatabaseHelper.instance.getQuizQuestions(
       widget.module.id,
       limit: 10,
@@ -302,6 +309,9 @@ class _TheoryQuizScreenState extends State<TheoryQuizScreen>
         _userAnswers.clear();
         _isSubmitted = false;
       });
+      if (list.isNotEmpty) {
+        _quizStopwatch.start();
+      }
       _syncBackgroundMusic();
     }
   }
@@ -310,6 +320,9 @@ class _TheoryQuizScreenState extends State<TheoryQuizScreen>
     if (_questions.isEmpty || _isSubmitted || _isSubmitting) return;
 
     _isSubmitting = true;
+    _quizStopwatch.stop();
+    final elapsedDuration = _quizStopwatch.elapsed;
+
     try {
       int correct = 0;
       for (int i = 0; i < _questions.length; i++) {
@@ -320,8 +333,8 @@ class _TheoryQuizScreenState extends State<TheoryQuizScreen>
       }
 
       final score = ((correct / _questions.length) * 100).round();
-      // Nilai <= passingScore (70) dianggap belum lolos. Wajib > passingScore untuk lolos.
-      final passed = score > widget.module.passingScore;
+      // Nilai >= passingScore (70) dinyatakan lulus KKM.
+      final passed = score >= widget.module.passingScore;
 
       unawaited(_playClickSound());
 
@@ -335,14 +348,50 @@ class _TheoryQuizScreenState extends State<TheoryQuizScreen>
       }
 
       final provider = Provider.of<AppProvider>(context, listen: false);
+      final currentModule = provider.modules.firstWhere(
+        (m) => m.id == widget.module.id,
+        orElse: () => widget.module,
+      );
+      final existingScore = currentModule.quizScore ?? 0;
+      final bestScore = score > existingScore ? score : existingScore;
+      final previewModule = currentModule.copyWith(
+        quizDone: true,
+        quizScore: bestScore,
+      );
+      final previewProgress = previewModule.calculateProgressPercent();
+
       final resultSaving = _saveQuizResult(provider, score, passed);
       unawaited(_syncBackgroundMusic());
 
-      await WidgetsBinding.instance.endOfFrame;
-      if (mounted && !_resultEffectPlayed) {
+      if (!mounted) return;
+      if (!_resultEffectPlayed) {
         _resultEffectPlayed = true;
-        _queueResultEffect();
+        _queueResultEffect(passed: passed);
       }
+
+      await Navigator.push<void>(
+        context,
+        MaterialPageRoute<void>(
+          builder: (resultCtx) => QuizResultScreen(
+            module: previewModule,
+            score: score,
+            correctCount: correct,
+            totalQuestions: _questions.length,
+            elapsed: elapsedDuration,
+            passed: passed,
+            moduleProgressPercent: previewProgress,
+            onReviewAnswers: () => Navigator.pop(resultCtx),
+            onRetryQuiz: () {
+              Navigator.pop(resultCtx);
+              _restartQuiz();
+            },
+            onBackToMenu: () {
+              Navigator.pop(resultCtx);
+              _handleResultReturn();
+            },
+          ),
+        ),
+      );
       await resultSaving;
     } finally {
       _isSubmitting = false;
@@ -445,7 +494,9 @@ class _TheoryQuizScreenState extends State<TheoryQuizScreen>
               ),
             ),
             Text(
-              'Detail Modul - Kuis Teori',
+              '${widget.module.headerTitle} - Kuis Teori',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
               style: AppTheme.satoshi(
                 fontSize: 16,
                 fontWeight: FontWeight.bold,
@@ -513,12 +564,12 @@ class _TheoryQuizScreenState extends State<TheoryQuizScreen>
                         vertical: 12,
                       ),
                       decoration: BoxDecoration(
-                        color: _finalScore > widget.module.passingScore
+                        color: _finalScore >= widget.module.passingScore
                             ? const Color(0xFFE8F5E9)
                             : const Color(0xFFFFEBEE),
                         borderRadius: BorderRadius.circular(12),
                         border: Border.all(
-                          color: _finalScore > widget.module.passingScore
+                          color: _finalScore >= widget.module.passingScore
                               ? const Color(0xFF81C784)
                               : const Color(0xFFE57373),
                         ),
@@ -531,7 +582,7 @@ class _TheoryQuizScreenState extends State<TheoryQuizScreen>
                             style: AppTheme.satoshi(
                               fontSize: 16,
                               fontWeight: FontWeight.bold,
-                              color: _finalScore > widget.module.passingScore
+                              color: _finalScore >= widget.module.passingScore
                                   ? const Color(0xFF2E7D32)
                                   : const Color(0xFFC62828),
                             ),
@@ -542,19 +593,19 @@ class _TheoryQuizScreenState extends State<TheoryQuizScreen>
                             style: AppTheme.satoshi(
                               fontSize: 13,
                               fontWeight: FontWeight.w600,
-                              color: _finalScore > widget.module.passingScore
+                              color: _finalScore >= widget.module.passingScore
                                   ? const Color(0xFF2E7D32)
                                   : const Color(0xFFC62828),
                             ),
                           ),
                           const SizedBox(height: 4),
                           Text(
-                            _finalScore > widget.module.passingScore
+                            _finalScore >= widget.module.passingScore
                                 ? 'Selamat! Kamu dinyatakan LULUS kuis teori modul ini.'
-                                : 'Nilai minimal kelulusan adalah di atas ${widget.module.passingScore}% (> ${widget.module.passingScore}%). Silakan pelajari kembali materi dan ulangi kuis.',
+                                : 'Nilai minimal kelulusan adalah ${widget.module.passingScore}%. Silakan pelajari kembali materi dan ulangi kuis.',
                             style: AppTheme.inter(
                               fontSize: 12,
-                              color: _finalScore > widget.module.passingScore
+                              color: _finalScore >= widget.module.passingScore
                                   ? const Color(0xFF1B5E20)
                                   : const Color(0xFFB71C1C),
                             ),

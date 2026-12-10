@@ -131,7 +131,12 @@ void main() {
       final submitBtn = find.textContaining('Kumpulkan');
       await tester.ensureVisible(submitBtn);
       await tester.tap(submitBtn);
-      await tester.pump();
+      await tester.pumpAndSettle();
+
+      // Layar Hasil Kuis muncul sebelum pembahasan
+      expect(find.text('Lihat Pembahasan'), findsOneWidget);
+      await tester.tap(find.text('Lihat Pembahasan'));
+      await tester.pumpAndSettle();
       await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 500)));
       await tester.pump();
 
